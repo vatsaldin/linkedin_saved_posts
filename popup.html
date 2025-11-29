@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      width: 380px;
+      min-height: 500px;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+      background: white;
+    }
+
+    .header {
+      background: linear-gradient(135deg, #0077b5 0%, #00a0dc 100%);
+      color: white;
+      padding: 20px;
+      text-align: center;
+    }
+
+    .header h1 {
+      font-size: 18px;
+      font-weight: 600;
+      margin-bottom: 5px;
+    }
+
+    .header p {
+      font-size: 12px;
+      opacity: 0.9;
+    }
+
+    .content {
+      padding: 20px;
+    }
+
+    .warning {
+      background: #fff3cd;
+      border: 1px solid #ffc107;
+      color: #856404;
+      padding: 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      margin-bottom: 15px;
+      display: none;
+    }
+
+    .warning.show {
+      display: block;
+    }
+
+    .status {
+      padding: 12px;
+      margin-bottom: 15px;
+      border-radius: 8px;
+      font-size: 13px;
+      text-align: center;
+      display: none;
+    }
+
+    .status.show {
+      display: block;
+    }
+
+    .status.info {
+      background: #e3f2fd;
+      color: #1976d2;
+    }
+
+    .status.success {
+      background: #e8f5e9;
+      color: #2e7d32;
+    }
+
+    .status.error {
+      background: #ffebee;
+      color: #c62828;
+    }
+
+    .button {
+      width: 100%;
+      padding: 14px;
+      margin-bottom: 10px;
+      border: none;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+
+    .button:hover:not(:disabled) {
+      transform: translateY(-2px);
+      box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+    }
+
+    .button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .button-primary {
+      background: #0077b5;
+      color: white;
+    }
+
+    .button-success {
+      background: #10b981;
+      color: white;
+    }
+
+    .button-secondary {
+      background: #6366f1;
+      color: white;
+    }
+
+    .button-outline {
+      background: white;
+      color: #0077b5;
+      border: 2px solid #0077b5;
+    }
+
+    .button-danger {
+      background: #ef4444;
+      color: white;
+    }
+
+    .stats {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 15px;
+      margin-bottom: 15px;
+    }
+
+    .stats h3 {
+      font-size: 14px;
+      color: #666;
+      margin-bottom: 10px;
+    }
+
+    .stat-item {
+      display: flex;
+      justify-content: space-between;
+      padding: 8px 0;
+      border-bottom: 1px solid #e2e8f0;
+    }
+
+    .stat-item:last-child {
+      border-bottom: none;
+    }
+
+    .stat-label {
+      font-size: 13px;
+      color: #666;
+    }
+
+    .stat-value {
+      font-size: 13px;
+      font-weight: 600;
+      color: #0077b5;
+    }
+
+    .divider {
+      height: 1px;
+      background: #e2e8f0;
+      margin: 15px 0;
+    }
+
+    .progress {
+      width: 100%;
+      height: 6px;
+      background: #e2e8f0;
+      border-radius: 3px;
+      overflow: hidden;
+      margin-bottom: 15px;
+      display: none;
+    }
+
+    .progress.show {
+      display: block;
+    }
+
+    .progress-bar {
+      height: 100%;
+      background: linear-gradient(90deg, #0077b5, #00a0dc);
+      width: 0%;
+      transition: width 0.3s;
+      animation: progress-animation 1.5s infinite;
+    }
+
+    @keyframes progress-animation {
+      0% { background-position: 0% 50%; }
+      50% { background-position: 100% 50%; }
+      100% { background-position: 0% 50%; }
+    }
+
+    .footer {
+      padding: 10px 20px;
+      text-align: center;
+      font-size: 11px;
+      color: #999;
+      border-top: 1px solid #e2e8f0;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>📊 LinkedIn Posts Exporter</h1>
+    <p>Extract and export your saved posts</p>
+  </div>
+
+  <div class="content">
+    <div id="warning" class="warning">
+      ⚠️ Please navigate to the LinkedIn saved posts page first!
+    </div>
+
+    <div id="status" class="status"></div>
+
+    <div id="progress" class="progress">
+      <div class="progress-bar"></div>
+    </div>
+
+    <div class="stats">
+      <h3>📈 Statistics</h3>
+      <div class="stat-item">
+        <span class="stat-label">Posts Extracted</span>
+        <span class="stat-value" id="postCount">0</span>
+      </div>
+      <div class="stat-item">
+        <span class="stat-label">Last Extraction</span>
+        <span class="stat-value" id="lastExtraction">Never</span>
+      </div>
+    </div>
+
+    <button id="extractBtn" class="button button-primary">
+      📊 Extract Visible Posts
+    </button>
+
+    <button id="autoScrollBtn" class="button button-success">
+      🔄 Auto-Scroll & Extract All
+    </button>
+
+    <div class="divider"></div>
+
+    <button id="exportJsonBtn" class="button button-secondary">
+      💾 Export as JSON
+    </button>
+
+    <button id="exportCsvBtn" class="button button-secondary">
+      📊 Export as CSV
+    </button>
+
+    <button id="exportMdBtn" class="button button-secondary">
+      📝 Export as Markdown
+    </button>
+
+    <div class="divider"></div>
+
+    <button id="clearBtn" class="button button-danger">
+      🗑️ Clear All Data
+    </button>
+  </div>
+
+  <div class="footer">
+    Click extension icon from saved posts page
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

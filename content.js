@@ -1,9 +1,144 @@
 let extractedPosts = [];
 let isExtracting = false;
 
+// Inject styles inline instead of using external CSS
+function injectStyles() {
+  if (document.getElementById('linkedin-export-styles')) return;
+  
+  const style = document.createElement('style');
+  style.id = 'linkedin-export-styles';
+  style.textContent = `
+    #linkedin-export-btn {
+      position: fixed;
+      top: 100px;
+      right: 20px;
+      z-index: 999999;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+    }
+
+    .export-btn-container {
+      background: white;
+      border-radius: 12px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+      overflow: hidden;
+    }
+
+    .export-main-btn {
+      background: linear-gradient(135deg, #0077b5 0%, #00a0dc 100%);
+      color: white;
+      border: none;
+      padding: 14px 20px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      transition: all 0.3s;
+    }
+
+    .export-main-btn:hover {
+      background: linear-gradient(135deg, #006399 0%, #0077b5 100%);
+      transform: translateY(-1px);
+    }
+
+    .export-main-btn svg {
+      flex-shrink: 0;
+    }
+
+    .export-menu {
+      background: white;
+      padding: 10px;
+      min-width: 260px;
+      max-width: 300px;
+    }
+
+    .menu-btn {
+      width: 100%;
+      padding: 12px 16px;
+      margin-bottom: 6px;
+      border: none;
+      background: #f3f6f8;
+      color: #333;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      border-radius: 8px;
+      text-align: left;
+      transition: all 0.2s;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .menu-btn:hover {
+      background: #e8eef2;
+      transform: translateX(2px);
+    }
+
+    .menu-btn.danger {
+      background: #fee;
+      color: #c00;
+    }
+
+    .menu-btn.danger:hover {
+      background: #fdd;
+    }
+
+    .divider {
+      height: 1px;
+      background: #e0e0e0;
+      margin: 8px 0;
+    }
+
+    .export-status {
+      padding: 10px;
+      margin-bottom: 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      text-align: center;
+      font-weight: 500;
+      display: none;
+    }
+
+    .export-status.info {
+      background: #e3f2fd;
+      color: #1976d2;
+    }
+
+    .export-status.success {
+      background: #e8f5e9;
+      color: #2e7d32;
+    }
+
+    .export-status.warning {
+      background: #fff3e0;
+      color: #f57c00;
+    }
+
+    .export-status.error {
+      background: #ffebee;
+      color: #c62828;
+    }
+
+    #postCount {
+      background: #0077b5;
+      color: white;
+      padding: 2px 8px;
+      border-radius: 10px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+  `;
+  document.head.appendChild(style);
+}
+
 // Create the floating export button
 function createExportButton() {
   if (document.getElementById('linkedin-export-btn')) return;
+
+  console.log('Creating export button...');
 
   const button = document.createElement('div');
   button.id = 'linkedin-export-btn';
@@ -36,6 +171,7 @@ function createExportButton() {
   `;
   
   document.body.appendChild(button);
+  console.log('Export button created and added to page');
 
   // Event listeners
   document.getElementById('exportMainBtn').addEventListener('click', toggleMenu);
@@ -62,23 +198,30 @@ function toggleMenu() {
 
 function showStatus(message, type = 'info') {
   const status = document.getElementById('exportStatus');
-  status.textContent = message;
-  status.className = `export-status ${type}`;
-  status.style.display = 'block';
-  
-  setTimeout(() => {
-    status.style.display = 'none';
-  }, 3000);
+  if (status) {
+    status.textContent = message;
+    status.className = `export-status ${type}`;
+    status.style.display = 'block';
+    
+    setTimeout(() => {
+      status.style.display = 'none';
+    }, 3000);
+  }
 }
 
 function updatePostCount() {
-  document.getElementById('postCount').textContent = extractedPosts.length;
+  const countElement = document.getElementById('postCount');
+  if (countElement) {
+    countElement.textContent = extractedPosts.length;
+  }
 }
 
 function extractPosts() {
   showStatus('Extracting posts...', 'info');
   
   const posts = document.querySelectorAll('.feed-shared-update-v2');
+  console.log(`Found ${posts.length} posts on page`);
+  
   let newPostsCount = 0;
   
   posts.forEach(post => {
@@ -371,11 +514,26 @@ function clearData() {
   }
 }
 
-// Initialize when page loads
-if (window.location.href.includes('/my-items/saved-posts')) {
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', createExportButton);
-  } else {
+// Initialize
+function init() {
+  console.log('LinkedIn Saved Posts Exporter: Initializing...');
+  console.log('Current URL:', window.location.href);
+  
+  if (window.location.href.includes('/my-items/saved-posts')) {
+    console.log('On saved posts page, injecting styles and button...');
+    injectStyles();
     createExportButton();
+  } else {
+    console.log('Not on saved posts page');
   }
 }
+
+// Run on page load
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', init);
+} else {
+  init();
+}
+
+// Also run after a short delay to handle dynamic content
+setTimeout(init, 2000);

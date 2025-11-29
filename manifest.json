@@ -1,23 +1,25 @@
 {
   "manifest_version": 3,
   "name": "LinkedIn Saved Posts Exporter",
-  "version": "1.0.0",
-  "description": "Export your LinkedIn saved posts to JSON, CSV, or Markdown",
+  "version": "2.0.0",
+  "description": "Export your LinkedIn saved posts - Click the extension icon to use",
   "permissions": [
+    "activeTab",
     "storage",
-    "downloads"
+    "scripting"
   ],
   "host_permissions": [
     "https://www.linkedin.com/*"
   ],
-  "content_scripts": [
-    {
-      "matches": ["https://www.linkedin.com/my-items/saved-posts/*"],
-      "js": ["content.js"],
-      "css": ["styles.css"],
-      "run_at": "document_idle"
-    }
-  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    },
+    "default_title": "Export LinkedIn Saved Posts"
+  },
   "icons": {
     "16": "icon16.png",
     "48": "icon48.png",
