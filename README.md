@@ -1,28 +1,37 @@
-# LinkedIn Saved Posts Exporter - v2.1.0
+# LinkedIn Saved Posts Exporter - v2.2.0
 
-## What's New in v2.1.0
+## What's New in v2.2.0
 
-Updated the extraction logic to use LinkedIn's recommended selectors for better reliability:
+Updated the extraction logic to use the `entity-result__content-actor` class for better author extraction from LinkedIn's saved posts page.
 
 ### Key Selectors Used
 
 Based on LinkedIn's DOM structure:
 
+- **Author Info**: `div.entity-result__content-actor` - Contains the original post author details
+  - Full class: `entity-result__content-actor pt0 t-12 t-black--light`
+  - Typically contains "Author Name • Title/Description" format
 - **Container**: `div.linked-area.flex-1` - Contains all post content
-- **Direct text**: Use `.innerText` on the container to get full post text  
-- **Paragraph**: `p.entity-result__content-summary` - The actual text paragraph (if you need a more specific element)
+- **Post Text**: `p.entity-result__content-summary` - The actual text paragraph
 - **Parent context**: Each post is wrapped in a `<li>` element within `ul[role="list"]`
 
 ### JavaScript Extraction Pattern
 
 ```javascript
+// Get author from content-actor element
+const contentActorElement = postElement.querySelector('.entity-result__content-actor');
+if (contentActorElement) {
+  const actorText = contentActorElement.textContent.trim();
+  // Parse "Author Name • Title" format
+  const parts = actorText.split(/[•·|]/);
+  const authorName = parts[0]?.trim();
+  const authorTitle = parts.slice(1).join(' ').trim();
+}
+
 // Get all post content elements
-const postElements = document.querySelectorAll('ul[role="list"] > li div.linked-area.flex-1');
+const postElements = document.querySelectorAll('ul[role="list"] > li');
 
 // Extract text from each post
-const postTexts = Array.from(postElements).map(element => element.innerText);
-
-// Or for more specific text:
 const postTexts = Array.from(postElements).map(element => {
   const paragraph = element.querySelector('p.entity-result__content-summary');
   return paragraph ? paragraph.innerText : element.innerText;
@@ -56,11 +65,12 @@ const postTexts = Array.from(postElements).map(element => {
 
 ## Troubleshooting
 
-If you're getting 0 posts:
+If you're getting 0 posts or empty author fields:
 
 1. **Open DevTools Console** (F12) while on LinkedIn saved posts page
 2. Click the extension and try extracting
 3. Look for console messages that show:
+   - "Found content actor text: ..."
    - "Found X posts using selector: ..."
    - "Total posts extracted: X"
    
@@ -74,18 +84,22 @@ If you see "Total posts extracted: 0":
 You can test the selectors in your browser console:
 
 ```javascript
+// Test if content-actor elements are found (for author info)
+document.querySelectorAll('.entity-result__content-actor').length
+
+// Get first author info
+document.querySelector('.entity-result__content-actor')?.textContent.trim()
+
 // Test if posts are found
-document.querySelectorAll('ul[role="list"] > li div.linked-area.flex-1').length
+document.querySelectorAll('ul[role="list"] > li').length
 
 // Get first post text
-document.querySelector('ul[role="list"] > li div.linked-area.flex-1')?.innerText
-
-// Get specific paragraph
 document.querySelector('p.entity-result__content-summary')?.innerText
 ```
 
 ## Version History
 
+- **v2.2.0** - Added extraction from `entity-result__content-actor` class for better author details
 - **v2.1.0** - Updated to use recommended LinkedIn selectors (div.linked-area.flex-1, p.entity-result__content-summary)
 - **v2.0.0** - Added async/await, better error handling, multiple extraction strategies
 - **v1.0.0** - Initial release

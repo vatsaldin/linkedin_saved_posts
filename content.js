@@ -208,13 +208,6 @@ function updatePostCount() {
 function extractPosts() {
   showStatus('Extracting posts...', 'info');
 
-  // ============================================================
-  // UPDATED: Use recommended selectors from LinkedIn's structure
-  // Parent context: Each post is wrapped in a <li> element within ul[role="list"]
-  // Container: div.linked-area.flex-1 - Contains all post content (inside each li)
-  // IMPORTANT: Select <li> elements first to get ALL posts
-  // ============================================================
-  
   // Select the <li> elements first to get ALL posts
   let postElements = document.querySelectorAll('ul[role="list"] > li');
   let usedSelector = 'ul[role="list"] > li';
@@ -223,6 +216,8 @@ function extractPosts() {
   // Fallback selectors if primary doesn't work
   if (postElements.length === 0) {
     const fallbackSelectors = [
+      'li.reusable-search__result-container',
+      '.entity-result',
       'a[href*="/feed/update"]',
       '.entity-result__content-container',
       '[data-update-id]'
@@ -281,8 +276,34 @@ function extractPostData(postElement) {
     };
 
     // ============================================================
-    // UPDATED EXTRACTION using recommended selectors
+    // NEW: Extract author from entity-result__content-actor
+    // Target: entity-result__content-actor pt0 t-12 t-black--light
     // ============================================================
+    const contentActorElement = postElement.querySelector('.entity-result__content-actor');
+    if (contentActorElement) {
+      // The content actor contains the original post author info
+      // Usually formatted like "Author Name • Title/Description"
+      const actorText = contentActorElement.textContent.trim();
+      console.log(`Found content actor text: ${actorText}`);
+      
+      // Parse the actor text - typically "Name • Title" or just text
+      if (actorText) {
+        // Split by bullet point or other separators
+        const parts = actorText.split(/[•·|]/);
+        if (parts.length >= 1) {
+          data.author = parts[0].trim();
+        }
+        if (parts.length >= 2) {
+          data.authorTitle = parts.slice(1).join(' ').trim();
+        }
+      }
+      
+      // Try to find author URL within the content actor
+      const actorLink = contentActorElement.querySelector('a[href*="/in/"], a[href*="/company/"]');
+      if (actorLink) {
+        data.authorUrl = actorLink.href;
+      }
+    }
     
     // Get the content container - find div.linked-area.flex-1 inside
     let contentContainer = postElement;
@@ -291,14 +312,76 @@ function extractPostData(postElement) {
       contentContainer = linkedArea;
     }
     
-    // EXTRACT POST TEXT - Use recommended methods:
-    // 1. Try p.entity-result__content-summary first (specific paragraph)
-    // 2. Fall back to .innerText on the container
+    // Fallback author extraction if content-actor didn't work
+    if (!data.author) {
+      // Try title text container
+      const titleTextContainer = postElement.querySelector('.entity-result__title-text');
+      if (titleTextContainer) {
+        const authorLink = titleTextContainer.querySelector('a');
+        if (authorLink) {
+          data.authorUrl = authorLink.href;
+          const authorNameSpan = authorLink.querySelector('span[aria-hidden="true"]');
+          if (authorNameSpan) {
+            data.author = authorNameSpan.textContent.trim();
+          } else {
+            const firstSpan = authorLink.querySelector('span');
+            if (firstSpan) {
+              data.author = firstSpan.textContent.trim();
+            }
+          }
+        }
+      }
+    }
+    
+    // If author still not found, try alternative selectors
+    if (!data.author) {
+      const authorSelectors = [
+        'a.app-aware-link[href*="/in/"]',
+        'a[href*="/company/"]',
+        '.feed-shared-actor__name a',
+        'a[href*="/in/"]'
+      ];
+      
+      let authorLink = null;
+      for (const selector of authorSelectors) {
+        authorLink = postElement.querySelector(selector);
+        if (authorLink) break;
+      }
+      
+      if (authorLink) {
+        data.authorUrl = authorLink.href;
+        const authorNameEl = authorLink.querySelector('.entity-result__title-line span') ||
+                            authorLink.querySelector('.visually-hidden');
+        if (authorNameEl) {
+          data.author = authorNameEl.textContent.replace(/View.*profile/gi, '').trim();
+        } else {
+          data.author = authorLink.textContent.replace(/View.*profile/gi, '').trim();
+        }
+      }
+    }
+
+    // EXTRACT AUTHOR TITLE if not already extracted
+    if (!data.authorTitle) {
+      const subtitleSelectors = [
+        '.entity-result__primary-subtitle',
+        '.entity-result__secondary-subtitle', 
+        '.feed-shared-actor__description'
+      ];
+      
+      for (const selector of subtitleSelectors) {
+        const subtitle = postElement.querySelector(selector);
+        if (subtitle && subtitle.textContent.trim()) {
+          data.authorTitle = subtitle.textContent.trim();
+          break;
+        }
+      }
+    }
+
+    // EXTRACT POST TEXT
     const paragraphElement = contentContainer.querySelector('p.entity-result__content-summary');
     if (paragraphElement) {
       data.postText = paragraphElement.innerText.trim();
     } else {
-      // Try alternative text selectors
       const textElement = contentContainer.querySelector('.entity-result__summary') ||
                          contentContainer.querySelector('[dir="ltr"]') ||
                          contentContainer.querySelector('.break-words') ||
@@ -306,51 +389,8 @@ function extractPostData(postElement) {
       if (textElement) {
         data.postText = textElement.innerText.trim();
       } else {
-        // Last resort: use innerText on container (but limit length)
         const fullText = contentContainer.innerText.trim();
         data.postText = fullText.substring(0, 1000);
-      }
-    }
-
-    // EXTRACT AUTHOR INFO
-    const authorSelectors = [
-      '.entity-result__title-text a',
-      'a.app-aware-link[href*="/in/"]',
-      'a[href*="/company/"]',
-      '.feed-shared-actor__name a',
-      'a[href*="/in/"]'
-    ];
-    
-    let authorLink = null;
-    for (const selector of authorSelectors) {
-      authorLink = postElement.querySelector(selector);
-      if (authorLink) break;
-    }
-    
-    if (authorLink) {
-      data.authorUrl = authorLink.href;
-      // Clean author name - remove "View X's profile" text
-      const authorNameEl = authorLink.querySelector('.entity-result__title-line span') ||
-                          authorLink.querySelector('.visually-hidden');
-      if (authorNameEl) {
-        data.author = authorNameEl.textContent.replace(/View.*profile/gi, '').trim();
-      } else {
-        data.author = authorLink.textContent.replace(/View.*profile/gi, '').trim();
-      }
-    }
-
-    // EXTRACT AUTHOR TITLE
-    const subtitleSelectors = [
-      '.entity-result__primary-subtitle',
-      '.entity-result__secondary-subtitle', 
-      '.feed-shared-actor__description'
-    ];
-    
-    for (const selector of subtitleSelectors) {
-      const subtitle = postElement.querySelector(selector);
-      if (subtitle && subtitle.textContent.trim()) {
-        data.authorTitle = subtitle.textContent.trim();
-        break;
       }
     }
 
@@ -392,7 +432,7 @@ function extractPostData(postElement) {
       }
     });
 
-    // EXTRACT ENGAGEMENT METRICS (if available)
+    // EXTRACT ENGAGEMENT METRICS
     const socialCounts = postElement.querySelector('.social-details-social-counts');
     if (socialCounts) {
       const likesEl = socialCounts.querySelector('.social-details-social-counts__reactions-count');
@@ -403,6 +443,15 @@ function extractPostData(postElement) {
       
       const repostsEl = socialCounts.querySelector('.social-details-social-counts__item--reposts');
       if (repostsEl) data.reposts = repostsEl.textContent.trim();
+    }
+
+    // Clean up author name
+    if (data.author) {
+      data.author = data.author
+        .replace(/Status is (offline|online|reachable|busy)/gi, '')
+        .replace(/View.*profile/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
     }
 
     return data;
@@ -568,7 +617,7 @@ function init() {
   if (window.location.href.includes('/my-items/saved-posts')) {
     injectStyles();
     createExportButton();
-    console.log('LinkedIn Export Extension initialized with updated selectors');
+    console.log('LinkedIn Export Extension initialized with entity-result__content-actor selector');
   }
 }
 

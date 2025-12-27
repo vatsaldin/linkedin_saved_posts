@@ -157,7 +157,7 @@ function isDuplicate(newPost) {
 }
 
 // =====================================================
-// URL EXTRACTION FUNCTIONS (NEW)
+// URL EXTRACTION FUNCTIONS
 // =====================================================
 
 // Function to extract URLs from postText
@@ -286,7 +286,7 @@ function convertToMarkdown(posts) {
       md += `**Hashtags:** ${post.hashtags.join(' ')}\n\n`;
     }
     
-    // NEW: Add extracted URLs section
+    // Add extracted URLs section
     if (post.extractedUrls && post.extractedUrls.length > 0) {
       md += `**Extracted URLs:**\n`;
       post.extractedUrls.forEach(url => {
@@ -332,7 +332,6 @@ function extractPostsFromPage() {
   const posts = [];
   
   // For LinkedIn Saved Posts page, find the list items containing saved posts
-  // The main container is typically a list with saved post cards
   const postSelectors = [
     'li.reusable-search__result-container',  // Saved posts list items
     '.entity-result',  // Entity result containers
@@ -396,22 +395,53 @@ function extractPostsFromPage() {
       const isListItem = postElement.tagName === 'LI';
       
       if (isSavedPostsPage) {
-        // FIXED: Extract author name properly from the title link
-        // The author name is inside .entity-result__title-text a span[aria-hidden="true"]
-        const titleTextContainer = postElement.querySelector('.entity-result__title-text');
-        if (titleTextContainer) {
-          const authorLink = titleTextContainer.querySelector('a');
-          if (authorLink) {
-            data.authorUrl = authorLink.href;
-            // Get the visible author name from aria-hidden span (avoids "View profile" text)
-            const authorNameSpan = authorLink.querySelector('span[aria-hidden="true"]');
-            if (authorNameSpan) {
-              data.author = authorNameSpan.textContent.trim();
-            } else {
-              // Fallback: get first text node or span
-              const firstSpan = authorLink.querySelector('span');
-              if (firstSpan) {
-                data.author = firstSpan.textContent.trim();
+        // ============================================================
+        // NEW: Extract author from entity-result__content-actor
+        // Target: entity-result__content-actor pt0 t-12 t-black--light
+        // ============================================================
+        const contentActorElement = postElement.querySelector('.entity-result__content-actor');
+        if (contentActorElement) {
+          // The content actor contains the original post author info
+          // Usually formatted like "Author Name • Title/Description"
+          const actorText = contentActorElement.textContent.trim();
+          console.log(`Found content actor text: ${actorText}`);
+          
+          // Parse the actor text - typically "Name • Title" or just text
+          if (actorText) {
+            // Split by bullet point or other separators
+            const parts = actorText.split(/[•·|]/);
+            if (parts.length >= 1) {
+              data.author = parts[0].trim();
+            }
+            if (parts.length >= 2) {
+              data.authorTitle = parts.slice(1).join(' ').trim();
+            }
+          }
+          
+          // Try to find author URL within the content actor
+          const actorLink = contentActorElement.querySelector('a[href*="/in/"], a[href*="/company/"]');
+          if (actorLink) {
+            data.authorUrl = actorLink.href;
+          }
+        }
+        
+        // Fallback: Extract author name from the title link if content-actor didn't work
+        if (!data.author) {
+          const titleTextContainer = postElement.querySelector('.entity-result__title-text');
+          if (titleTextContainer) {
+            const authorLink = titleTextContainer.querySelector('a');
+            if (authorLink) {
+              data.authorUrl = authorLink.href;
+              // Get the visible author name from aria-hidden span (avoids "View profile" text)
+              const authorNameSpan = authorLink.querySelector('span[aria-hidden="true"]');
+              if (authorNameSpan) {
+                data.author = authorNameSpan.textContent.trim();
+              } else {
+                // Fallback: get first text node or span
+                const firstSpan = authorLink.querySelector('span');
+                if (firstSpan) {
+                  data.author = firstSpan.textContent.trim();
+                }
               }
             }
           }
@@ -428,17 +458,17 @@ function extractPostsFromPage() {
           }
         }
 
-        // Extract author title/subtitle (their job description)
-        const subtitleEl = postElement.querySelector('.entity-result__primary-subtitle');
-        if (subtitleEl) {
-          data.authorTitle = subtitleEl.textContent.trim();
+        // Extract author title/subtitle if not already extracted from content-actor
+        if (!data.authorTitle) {
+          const subtitleEl = postElement.querySelector('.entity-result__primary-subtitle');
+          if (subtitleEl) {
+            data.authorTitle = subtitleEl.textContent.trim();
+          }
         }
 
-        // FIXED: Extract post text from entity-result__content-summary
-        // This is the actual post content preview on saved posts page
+        // Extract post text from entity-result__content-summary
         const contentSummary = postElement.querySelector('.entity-result__content-summary');
         if (contentSummary) {
-          // The actual text is inside a p tag with class entity-result--no-ellipsis
           const textParagraph = contentSummary.querySelector('p');
           if (textParagraph) {
             data.postText = textParagraph.textContent.trim();
@@ -464,7 +494,6 @@ function extractPostsFromPage() {
         }
 
         // Extract post URL from saved posts
-        // Look for links that point to feed/update or posts
         const postLinkSelectors = [
           'a[href*="/feed/update/"]',
           'a[href*="/posts/"]',
