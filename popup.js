@@ -274,27 +274,43 @@ function clearData() {
   }
 }
 
-// Functions to inject into page
+// ============================================================
+// Functions to inject into page - UPDATED WITH RECOMMENDED SELECTORS
+// ============================================================
+
 function extractPostsFromPage() {
   const posts = [];
   
-  // Try multiple selectors for LinkedIn posts
-  const postSelectors = [
-    '.entity-result__content-container',  // Saved posts page
-    '[data-update-id]',  // Posts with update ID attribute
-    'ul[role="list"] > li',  // List items in main feed
-    '.feed-shared-update-v2',
-    '.occludable-update',
-    'div[data-id^="urn:li:activity"]',
-    '.reusable-search__result-container'
-  ];
+  // PRIMARY METHOD: Use the recommended selectors from LinkedIn's structure
+  // Parent context: Each post is wrapped in a <li> element within ul[role="list"]
+  // Container: div.linked-area.flex-1 - Contains all post content (inside each li)
+  // Direct text: Use .innerText on the container to get full post text
+  // Paragraph: p.entity-result__content-summary - The actual text paragraph
   
-  let postElements = [];
-  for (const selector of postSelectors) {
-    postElements = document.querySelectorAll(selector);
-    if (postElements.length > 0) {
-      console.log(`Found ${postElements.length} posts using selector: ${selector}`);
-      break;
+  // IMPORTANT: Select the <li> elements first to get ALL posts
+  // Then we'll extract content from div.linked-area.flex-1 inside each one
+  let postElements = document.querySelectorAll('ul[role="list"] > li');
+  let usedSelector = 'ul[role="list"] > li';
+  console.log(`Found ${postElements.length} posts using selector: ${usedSelector}`);
+  
+  // Fallback to other selectors if needed
+  if (postElements.length === 0) {
+    const alternativeSelectors = [
+      '.entity-result__content-container',
+      '[data-update-id]',
+      '.feed-shared-update-v2',
+      '.occludable-update',
+      'div[data-id^="urn:li:activity"]',
+      '.reusable-search__result-container'
+    ];
+    
+    for (const selector of alternativeSelectors) {
+      postElements = document.querySelectorAll(selector);
+      if (postElements.length > 0) {
+        usedSelector = selector;
+        console.log(`Found ${postElements.length} posts using fallback selector: ${selector}`);
+        break;
+      }
     }
   }
   
@@ -330,43 +346,110 @@ function extractPostsFromPage() {
         hashtags: []
       };
 
-      // Check what type of post element this is
-      const isSavedPostsPage = postElement.classList.contains('entity-result__content-container');
-      const hasUpdateId = postElement.hasAttribute('data-update-id');
+      // Determine element type
+      const isLinkedAreaContainer = postElement.classList.contains('linked-area') && postElement.classList.contains('flex-1');
       const isListItem = postElement.tagName === 'LI';
+      const hasUpdateId = postElement.hasAttribute('data-update-id');
       
-      if (isSavedPostsPage) {
-        // Extract author info from saved posts
-        const authorLink = postElement.querySelector('.entity-result__title-text a') ||
-                          postElement.querySelector('a.app-aware-link[href*="/in/"]') ||
-                          postElement.querySelector('a[href*="/company/"]');
+      // ============================================================
+      // RECOMMENDED EXTRACTION METHOD (from image)
+      // ============================================================
+      if (isLinkedAreaContainer || isListItem) {
+        // Get the content container - either the element itself or find it inside
+        let contentContainer = postElement;
+        if (isListItem) {
+          // Find the div.linked-area.flex-1 inside the list item
+          const linkedArea = postElement.querySelector('div.linked-area.flex-1');
+          if (linkedArea) {
+            contentContainer = linkedArea;
+          }
+        }
+        
+        // EXTRACT POST TEXT - Use the recommended methods:
+        // 1. Try p.entity-result__content-summary first (specific paragraph)
+        // 2. Fall back to .innerText on the container
+        const paragraphElement = contentContainer.querySelector('p.entity-result__content-summary');
+        if (paragraphElement) {
+          data.postText = paragraphElement.innerText.trim();
+        } else {
+          // Alternative text selectors
+          const textElement = contentContainer.querySelector('.entity-result__summary') ||
+                             contentContainer.querySelector('[dir="ltr"]') ||
+                             contentContainer.querySelector('.break-words');
+          if (textElement) {
+            data.postText = textElement.innerText.trim();
+          } else {
+            // Last resort: use innerText on the entire container
+            data.postText = contentContainer.innerText.trim();
+          }
+        }
+        
+        // EXTRACT AUTHOR INFO
+        const authorSelectors = [
+          '.entity-result__title-text a',
+          'a.app-aware-link[href*="/in/"]',
+          'a[href*="/company/"]',
+          '.feed-shared-actor__name a',
+          'a[href*="/in/"]'
+        ];
+        
+        let authorLink = null;
+        for (const selector of authorSelectors) {
+          authorLink = postElement.querySelector(selector);
+          if (authorLink) break;
+        }
+        
         if (authorLink) {
           data.authorUrl = authorLink.href;
-          data.author = authorLink.textContent.trim();
+          // Get clean author name
+          const authorNameEl = authorLink.querySelector('.entity-result__title-line span') ||
+                              authorLink.querySelector('.visually-hidden');
+          if (authorNameEl) {
+            data.author = authorNameEl.textContent.replace(/View.*profile/i, '').trim();
+          } else {
+            data.author = authorLink.textContent.replace(/View.*profile/i, '').trim();
+          }
         }
-
-        // Extract subtitle/description
-        const subtitle = postElement.querySelector('.entity-result__primary-subtitle') ||
-                        postElement.querySelector('.entity-result__summary');
-        if (subtitle) data.authorTitle = subtitle.textContent.trim();
-
-        // Extract post text from saved posts
-        const postTextElement = postElement.querySelector('.entity-result__summary') ||
-                               postElement.querySelector('.entity-result__content') ||
-                               postElement.querySelector('[dir="ltr"]');
-        if (postTextElement) {
-          data.postText = postTextElement.textContent.trim();
+        
+        // EXTRACT AUTHOR TITLE/SUBTITLE
+        const subtitleSelectors = [
+          '.entity-result__primary-subtitle',
+          '.entity-result__secondary-subtitle',
+          '.entity-result__summary',
+          '.feed-shared-actor__description'
+        ];
+        
+        for (const selector of subtitleSelectors) {
+          const subtitle = postElement.querySelector(selector);
+          if (subtitle && subtitle.textContent.trim()) {
+            data.authorTitle = subtitle.textContent.trim();
+            break;
+          }
         }
-
-        // Extract post URL from saved posts
-        const postLink = postElement.querySelector('a[href*="/posts/"]') ||
-                        postElement.querySelector('a[href*="/feed/update/"]') ||
-                        postElement.querySelector('.entity-result__title-text a');
-        if (postLink) {
-          data.postUrl = postLink.href.split('?')[0];
+        
+        // EXTRACT POST URL
+        const postLinkSelectors = [
+          'a[href*="/feed/update/"]',
+          'a[href*="/posts/"]',
+          '.entity-result__title-text a[href*="/feed/"]'
+        ];
+        
+        for (const selector of postLinkSelectors) {
+          const postLink = postElement.querySelector(selector);
+          if (postLink && postLink.href) {
+            data.postUrl = postLink.href.split('?')[0];
+            break;
+          }
         }
-      } else if (hasUpdateId || isListItem) {
-        // Handle posts with data-update-id or list items
+        
+        // EXTRACT TIMESTAMP
+        const timeElement = postElement.querySelector('time');
+        if (timeElement) {
+          data.timestamp = timeElement.getAttribute('datetime') || timeElement.textContent.trim();
+        }
+        
+      } else if (hasUpdateId) {
+        // Handle posts with data-update-id (feed posts)
         
         // Extract author info
         const authorLink = postElement.querySelector('a.app-aware-link[href*="/in/"]') ||
@@ -375,7 +458,6 @@ function extractPostsFromPage() {
                           postElement.querySelector('.update-components-actor__container a');
         if (authorLink) {
           data.authorUrl = authorLink.href;
-          // Get author name from link or nearby element
           const authorNameEl = authorLink.querySelector('.feed-shared-actor__name') ||
                               authorLink.querySelector('.update-components-actor__name') ||
                               postElement.querySelector('.feed-shared-actor__name') ||
@@ -396,7 +478,7 @@ function extractPostsFromPage() {
                            postElement.querySelector('.feed-shared-actor__sub-description time');
         if (timeElement) data.timestamp = timeElement.getAttribute('datetime') || timeElement.textContent.trim();
 
-        // Extract post text - prioritize update-components-text for data-update-id posts
+        // Extract post text
         const textSelectors = [
           '[data-update-id] [class*="update-components-text"]',
           '.update-components-text',
@@ -414,7 +496,7 @@ function extractPostsFromPage() {
         
         if (postTextElement) {
           const visibleSpan = postTextElement.querySelector('span[dir="ltr"]');
-          data.postText = (visibleSpan || postTextElement).textContent.trim();
+          data.postText = (visibleSpan || postTextElement).innerText.trim();
         }
 
         // Extract images
@@ -438,7 +520,7 @@ function extractPostsFromPage() {
           if (repostsElement) data.reposts = repostsElement.textContent.trim();
         }
 
-        // Try to get post URL
+        // Get post URL
         const postLink = postElement.querySelector('a[href*="/posts/"]') || 
                         postElement.querySelector('a[href*="/activity-"]') ||
                         postElement.querySelector('a[href*="/feed/update/"]');
@@ -446,7 +528,7 @@ function extractPostsFromPage() {
           data.postUrl = postLink.href ? postLink.href.split('?')[0] : '';
         }
       } else {
-        // Original feed post extraction logic
+        // FALLBACK: Original feed post extraction logic
         const authorLink = postElement.querySelector('.feed-shared-actor__container-link') ||
                           postElement.querySelector('a.app-aware-link[href*="/in/"]');
         if (authorLink) data.authorUrl = authorLink.href;
@@ -459,12 +541,10 @@ function extractPostsFromPage() {
                            postElement.querySelector('.update-components-actor__description');
         if (authorTitle) data.authorTitle = authorTitle.textContent.trim();
 
-        // Extract timestamp
         const timeElement = postElement.querySelector('.feed-shared-actor__sub-description time') ||
                            postElement.querySelector('time');
         if (timeElement) data.timestamp = timeElement.getAttribute('datetime') || timeElement.textContent.trim();
 
-        // Extract post text with multiple selectors
         const textSelectors = [
           '.feed-shared-inline-show-more-text',
           '.feed-shared-text',
@@ -481,10 +561,9 @@ function extractPostsFromPage() {
         
         if (postTextElement) {
           const visibleSpan = postTextElement.querySelector('span[dir="ltr"]');
-          data.postText = (visibleSpan || postTextElement).textContent.trim();
+          data.postText = (visibleSpan || postTextElement).innerText.trim();
         }
 
-        // Extract images
         const images = postElement.querySelectorAll('img.feed-shared-image__image, img[alt]');
         images.forEach(img => {
           if (img.src && !img.src.includes('static') && !img.src.includes('ghost')) {
@@ -492,7 +571,6 @@ function extractPostsFromPage() {
           }
         });
 
-        // Extract engagement metrics
         const socialCountsElement = postElement.querySelector('.social-details-social-counts');
         if (socialCountsElement) {
           const likesElement = socialCountsElement.querySelector('.social-details-social-counts__reactions-count');
@@ -505,7 +583,6 @@ function extractPostsFromPage() {
           if (repostsElement) data.reposts = repostsElement.textContent.trim();
         }
 
-        // Try to get post URL
         const postLink = postElement.querySelector('a[href*="/posts/"]') || 
                         postElement.querySelector('a[href*="/activity-"]') ||
                         postElement.querySelector('[data-urn]');
@@ -514,7 +591,7 @@ function extractPostsFromPage() {
         }
       }
 
-      // Extract hashtags (works for all page types)
+      // EXTRACT HASHTAGS (works for all page types)
       const hashtagElements = postElement.querySelectorAll('a[href*="/feed/hashtag/"]');
       hashtagElements.forEach(tag => {
         const hashtag = tag.textContent.trim();
@@ -525,11 +602,15 @@ function extractPostsFromPage() {
 
       // Only add post if it has meaningful content
       if (data.author || data.postText) {
-        console.log(`Post ${index + 1} extracted:`, data.author, data.postText.substring(0, 50));
+        console.log(`Post ${index + 1} extracted:`, {
+          author: data.author,
+          textPreview: data.postText.substring(0, 50) + '...',
+          url: data.postUrl
+        });
         posts.push(data);
       }
     } catch (error) {
-      console.error('Error extracting post:', error);
+      console.error(`Error extracting post ${index + 1}:`, error);
     }
   });
   
@@ -551,18 +632,24 @@ async function autoScrollAndExtractAll() {
       }
     });
     
+    console.log(`Scroll iteration ${i + 1}: Found ${allPosts.length} unique posts so far`);
+    
     window.scrollTo(0, document.body.scrollHeight);
     await new Promise(resolve => setTimeout(resolve, 2000));
     
     const currentHeight = document.body.scrollHeight;
     if (currentHeight === lastHeight) {
       noChangeCount++;
-      if (noChangeCount >= 3) break;
+      if (noChangeCount >= 3) {
+        console.log('No more content to load, stopping scroll');
+        break;
+      }
     } else {
       noChangeCount = 0;
     }
     lastHeight = currentHeight;
   }
   
+  console.log(`Auto-scroll complete. Total unique posts: ${allPosts.length}`);
   return allPosts;
 }

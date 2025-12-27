@@ -3,457 +3,579 @@ let isExtracting = false;
 
 // Inject styles inline
 function injectStyles() {
-      if (document.getElementById('linkedin-export-styles')) return;
+  if (document.getElementById('linkedin-export-styles')) return;
 
-      const style = document.createElement('style');
-      style.id = 'linkedin-export-styles';
-      style.textContent = `
-              #linkedin-export-btn {
-                          position: fixed;
-                                      top: 100px;
-                                                  right: 20px;
-                                                              z-index: 999999;
-                                                                          font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
-                                                                                  }
+  const style = document.createElement('style');
+  style.id = 'linkedin-export-styles';
+  style.textContent = `
+    #linkedin-export-btn {
+      position: fixed;
+      top: 100px;
+      right: 20px;
+      z-index: 999999;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+    }
 
-                                                                                                  .export-btn-container {
-                                                                                                              background: white;
-                                                                                                                          border-radius: 12px;
-                                                                                                                                      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
-                                                                                                                                                  overflow: hidden;
-                                                                                                                                                          }
-                                                                                                                                                                  
-                                                                                                                                                                          .export-main-btn {
-                                                                                                                                                                                      background: linear-gradient(135deg, #0077b5 0%, #00a0dc 100%);
-                                                                                                                                                                                                  color: white;
-                                                                                                                                                                                                              border: none;
-                                                                                                                                                                                                                          padding: 14px 20px;
-                                                                                                                                                                                                                                      font-size: 14px;
-                                                                                                                                                                                                                                                  font-weight: 600;
-                                                                                                                                                                                                                                                              cursor: pointer;
-                                                                                                                                                                                                                                                                          display: flex;
-                                                                                                                                                                                                                                                                                      align-items: center;
-                                                                                                                                                                                                                                                                                                  gap: 10px;
-                                                                                                                                                                                                                                                                                                              width: 100%;
-                                                                                                                                                                                                                                                                                                                          transition: all 0.3s;
-                                                                                                                                                                                                                                                                                                                                  }
-                                                                                                                                                                                                                                                                                                                                          
-                                                                                                                                                                                                                                                                                                                                                  .export-main-btn:hover {
-                                                                                                                                                                                                                                                                                                                                                              background: linear-gradient(135deg, #006399 0%, #0077b5 100%);
-                                                                                                                                                                                                                                                                                                                                                                          transform: translateY(-1px);
-                                                                                                                                                                                                                                                                                                                                                                                  }
-                                                                                                                                                                                                                                                                                                                                                                                          
-                                                                                                                                                                                                                                                                                                                                                                                                  .export-menu {
-                                                                                                                                                                                                                                                                                                                                                                                                              background: white;
-                                                                                                                                                                                                                                                                                                                                                                                                                          padding: 10px;
-                                                                                                                                                                                                                                                                                                                                                                                                                                      min-width: 260px;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                  max-width: 300px;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                          }
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                  
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                          .menu-btn {
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      width: 100%;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  padding: 12px 16px;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              margin-bottom: 6px;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          border: none;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      background: #f3f6f8;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  color: #333;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              font-size: 13px;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          font-weight: 500;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      cursor: pointer;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  border-radius: 8px;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              text-align: left;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          transition: all 0.2s;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  }
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  .menu-btn:hover {
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              background: #e8eef2;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          transform: translateX(2px);
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  }
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  .menu-btn.danger {
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              background: #fee;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          color: #c00;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  }
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  .menu-btn.danger:hover {
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              background: #fdd;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      }
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      .divider {
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  height: 1px;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              background: #e0e0e0;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          margin: 8px 0;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  }
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  .export-status {
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              padding: 10px;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          margin-bottom: 10px;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      border-radius: 6px;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  font-size: 12px;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              text-align: center;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          font-weight: 500;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      display: none;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              }
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              .export-status.info {
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          background: #e3f2fd;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      color: #1976d2;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              }
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              .export-status.success {
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          background: #e8f5e9;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      color: #2e7d32;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              }
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              .export-status.warning {
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          background: #fff3e0;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      color: #f57c00;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              }
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              .export-status.error {
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          background: #ffebee;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      color: #c62828;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              }
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              #postCount {
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          background: #0077b5;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      color: white;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  padding: 2px 8px;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              border-radius: 10px;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          font-size: 11px;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      font-weight: 700;
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              }
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  `;
-      document.head.appendChild(style);
+    .export-btn-container {
+      background: white;
+      border-radius: 12px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+      overflow: hidden;
+    }
+    
+    .export-main-btn {
+      background: linear-gradient(135deg, #0077b5 0%, #00a0dc 100%);
+      color: white;
+      border: none;
+      padding: 14px 20px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      transition: all 0.3s;
+    }
+    
+    .export-main-btn:hover {
+      background: linear-gradient(135deg, #006399 0%, #0077b5 100%);
+      transform: translateY(-1px);
+    }
+    
+    .export-menu {
+      background: white;
+      padding: 10px;
+      min-width: 260px;
+      max-width: 300px;
+    }
+    
+    .menu-btn {
+      width: 100%;
+      padding: 12px 16px;
+      margin-bottom: 6px;
+      border: none;
+      background: #f3f6f8;
+      color: #333;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      border-radius: 8px;
+      text-align: left;
+      transition: all 0.2s;
+    }
+    
+    .menu-btn:hover {
+      background: #e8eef2;
+      transform: translateX(2px);
+    }
+    
+    .menu-btn.danger {
+      background: #fee;
+      color: #c00;
+    }
+    
+    .menu-btn.danger:hover {
+      background: #fdd;
+    }
+    
+    .divider {
+      height: 1px;
+      background: #e0e0e0;
+      margin: 8px 0;
+    }
+    
+    .export-status {
+      padding: 10px;
+      margin-bottom: 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      text-align: center;
+      font-weight: 500;
+      display: none;
+    }
+    
+    .export-status.info {
+      background: #e3f2fd;
+      color: #1976d2;
+    }
+    
+    .export-status.success {
+      background: #e8f5e9;
+      color: #2e7d32;
+    }
+    
+    .export-status.warning {
+      background: #fff3e0;
+      color: #f57c00;
+    }
+    
+    .export-status.error {
+      background: #ffebee;
+      color: #c62828;
+    }
+    
+    #postCount {
+      background: #0077b5;
+      color: white;
+      padding: 2px 8px;
+      border-radius: 10px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+  `;
+  document.head.appendChild(style);
 }
 
 // Create the floating export button
 function createExportButton() {
-      if (document.getElementById('linkedin-export-btn')) return;
+  if (document.getElementById('linkedin-export-btn')) return;
 
-      const button = document.createElement('div');
-      button.id = 'linkedin-export-btn';
-      button.innerHTML = `
-              <div class="export-btn-container">
-                          <button class="export-main-btn" id="exportMainBtn">
-                                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                                              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                                                                                  <polyline points="7 10 12 15 17 10"></polyline>
-                                                                                                      <line x1="12" y1="15" x2="12" y2="3"></line>
-                                                                                                                      </svg>
-                                                                                                                                      <span>Export Posts</span>
-                                                                                                                                                  </button>
-                                                                                                                                                              <div class="export-menu" id="exportMenu" style="display: none;">
-                                                                                                                                                                              <div class="export-status" id="exportStatus"></div>
-                                                                                                                                                                                              <button class="menu-btn" id="extractBtn">
-                                                                                                                                                                                                                  📊 Extract Posts (<span id="postCount">0</span>)
-                                                                                                                                                                                                                                  </button>
-                                                                                                                                                                                                                                                  <button class="menu-btn" id="autoScrollBtn">
-                                                                                                                                                                                                                                                                      🔄 Auto-scroll & Extract All
-                                                                                                                                                                                                                                                                                      </button>
-                                                                                                                                                                                                                                                                                                      <div class="divider"></div>
-                                                                                                                                                                                                                                                                                                                      <button class="menu-btn" id="exportJsonBtn">💾 Export as JSON</button>
-                                                                                                                                                                                                                                                                                                                                      <button class="menu-btn" id="exportCsvBtn">📊 Export as CSV</button>
-                                                                                                                                                                                                                                                                                                                                                      <button class="menu-btn" id="exportMdBtn">📝 Export as Markdown</button>
-                                                                                                                                                                                                                                                                                                                                                                      <div class="divider"></div>
-                                                                                                                                                                                                                                                                                                                                                                                      <button class="menu-btn danger" id="clearBtn">🗑️ Clear Data</button>
-                                                                                                                                                                                                                                                                                                                                                                                                  </div>
-                                                                                                                                                                                                                                                                                                                                                                                                          </div>
-                                                                                                                                                                                                                                                                                                                                                                                                              `;
+  const button = document.createElement('div');
+  button.id = 'linkedin-export-btn';
+  button.innerHTML = `
+    <div class="export-btn-container">
+      <button class="export-main-btn" id="exportMainBtn">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+          <polyline points="7 10 12 15 17 10"></polyline>
+          <line x1="12" y1="15" x2="12" y2="3"></line>
+        </svg>
+        <span>Export Posts</span>
+      </button>
+      <div class="export-menu" id="exportMenu" style="display: none;">
+        <div class="export-status" id="exportStatus"></div>
+        <button class="menu-btn" id="extractBtn">
+          📊 Extract Posts (<span id="postCount">0</span>)
+        </button>
+        <button class="menu-btn" id="autoScrollBtn">
+          🔄 Auto-scroll & Extract All
+        </button>
+        <div class="divider"></div>
+        <button class="menu-btn" id="exportJsonBtn">💾 Export as JSON</button>
+        <button class="menu-btn" id="exportCsvBtn">📊 Export as CSV</button>
+        <button class="menu-btn" id="exportMdBtn">📝 Export as Markdown</button>
+        <div class="divider"></div>
+        <button class="menu-btn danger" id="clearBtn">🗑️ Clear Data</button>
+      </div>
+    </div>
+  `;
 
-      document.body.appendChild(button);
+  document.body.appendChild(button);
 
-      // Event listeners
-      document.getElementById('exportMainBtn').addEventListener('click', toggleMenu);
-      document.getElementById('extractBtn').addEventListener('click', extractPosts);
-      document.getElementById('autoScrollBtn').addEventListener('click', autoScrollAndExtract);
-      document.getElementById('exportJsonBtn').addEventListener('click', () => exportData('json'));
-      document.getElementById('exportCsvBtn').addEventListener('click', () => exportData('csv'));
-      document.getElementById('exportMdBtn').addEventListener('click', () => exportData('md'));
-      document.getElementById('clearBtn').addEventListener('click', clearData);
+  // Event listeners
+  document.getElementById('exportMainBtn').addEventListener('click', toggleMenu);
+  document.getElementById('extractBtn').addEventListener('click', extractPosts);
+  document.getElementById('autoScrollBtn').addEventListener('click', autoScrollAndExtract);
+  document.getElementById('exportJsonBtn').addEventListener('click', () => exportData('json'));
+  document.getElementById('exportCsvBtn').addEventListener('click', () => exportData('csv'));
+  document.getElementById('exportMdBtn').addEventListener('click', () => exportData('md'));
+  document.getElementById('clearBtn').addEventListener('click', clearData);
 
-      // Load saved posts
-      chrome.storage.local.get(['savedPosts'], (result) => {
-                if (result.savedPosts) {
-                              extractedPosts = result.savedPosts;
-                              updatePostCount();
-                }
-      });
+  // Load saved posts
+  chrome.storage.local.get(['savedPosts'], (result) => {
+    if (result.savedPosts) {
+      extractedPosts = result.savedPosts;
+      updatePostCount();
+    }
+  });
 }
 
 function toggleMenu() {
-      const menu = document.getElementById('exportMenu');
-      menu.style.display = menu.style.display === 'none' ? 'block' : 'none';
+  const menu = document.getElementById('exportMenu');
+  menu.style.display = menu.style.display === 'none' ? 'block' : 'none';
 }
 
 function showStatus(message, type = 'info') {
-      const status = document.getElementById('exportStatus');
-      if (status) {
-                status.textContent = message;
-                status.className = `export-status ${type}`;
-                status.style.display = 'block';
-                setTimeout(() => {
-                              status.style.display = 'none';
-                }, 3000);
-      }
+  const status = document.getElementById('exportStatus');
+  if (status) {
+    status.textContent = message;
+    status.className = `export-status ${type}`;
+    status.style.display = 'block';
+    setTimeout(() => {
+      status.style.display = 'none';
+    }, 3000);
+  }
 }
 
 function updatePostCount() {
-      const countElement = document.getElementById('postCount');
-      if (countElement) {
-                countElement.textContent = extractedPosts.length;
-      }
+  const countElement = document.getElementById('postCount');
+  if (countElement) {
+    countElement.textContent = extractedPosts.length;
+  }
 }
 
 function extractPosts() {
-      showStatus('Extracting posts...', 'info');
+  showStatus('Extracting posts...', 'info');
 
-      // FIXED: Use correct selector for LinkedIn posts
-      const postLinks = document.querySelectorAll('a[href*="/feed/update"]');
-      console.log(`Found ${postLinks.length} posts`);
+  // ============================================================
+  // UPDATED: Use recommended selectors from LinkedIn's structure
+  // Parent context: Each post is wrapped in a <li> element within ul[role="list"]
+  // Container: div.linked-area.flex-1 - Contains all post content (inside each li)
+  // IMPORTANT: Select <li> elements first to get ALL posts
+  // ============================================================
+  
+  // Select the <li> elements first to get ALL posts
+  let postElements = document.querySelectorAll('ul[role="list"] > li');
+  let usedSelector = 'ul[role="list"] > li';
+  console.log(`Found ${postElements.length} posts using selector: ${usedSelector}`);
+  
+  // Fallback selectors if primary doesn't work
+  if (postElements.length === 0) {
+    const fallbackSelectors = [
+      'a[href*="/feed/update"]',
+      '.entity-result__content-container',
+      '[data-update-id]'
+    ];
+    
+    for (const selector of fallbackSelectors) {
+      postElements = document.querySelectorAll(selector);
+      if (postElements.length > 0) {
+        usedSelector = selector;
+        console.log(`Found ${postElements.length} posts using fallback selector: ${selector}`);
+        break;
+      }
+    }
+  }
 
-      let newPostsCount = 0;
+  let newPostsCount = 0;
 
-      postLinks.forEach(link => {
-                // Find parent LI that contains the full post
-                let postElement = link.closest('li');
-                if (!postElement) return;
+  postElements.forEach((element, index) => {
+    // For link elements, get the parent LI
+    let postElement = element;
+    if (element.tagName === 'A') {
+      postElement = element.closest('li');
+    }
+    if (!postElement) return;
 
-                const postData = extractPostData(postElement);
-                if (postData && !isDuplicate(postData)) {
-                              extractedPosts.push(postData);
-                              newPostsCount++;
-                }
-      });
+    const postData = extractPostData(postElement);
+    if (postData && !isDuplicate(postData)) {
+      extractedPosts.push(postData);
+      newPostsCount++;
+    }
+  });
 
-      // Save to storage
-      chrome.storage.local.set({ savedPosts: extractedPosts });
-      updatePostCount();
+  // Save to storage
+  chrome.storage.local.set({ savedPosts: extractedPosts });
+  updatePostCount();
 
-      showStatus(`Extracted ${newPostsCount} new posts! Total: ${extractedPosts.length}`, 'success');
+  showStatus(`Extracted ${newPostsCount} new posts! Total: ${extractedPosts.length}`, 'success');
 }
 
 function extractPostData(postElement) {
-      try {
-                const data = {
-                              extractedAt: new Date().toISOString(),
-                              author: '',
-                              authorTitle: '',
-                              authorUrl: '',
-                              postText: '',
-                              postUrl: '',
-                              timestamp: '',
-                              likes: '',
-                              comments: '',
-                              reposts: '',
-                              imageUrls: [],
-                              hashtags: [],
-                              mentions: []
-                };
+  try {
+    const data = {
+      extractedAt: new Date().toISOString(),
+      author: '',
+      authorTitle: '',
+      authorUrl: '',
+      postText: '',
+      postUrl: '',
+      timestamp: '',
+      likes: '',
+      comments: '',
+      reposts: '',
+      imageUrls: [],
+      hashtags: [],
+      mentions: []
+    };
 
-                // Extract author info
-                const authorLink = postElement.querySelector('a[href*="/in/"]');
-                if (authorLink) {
-                              data.authorUrl = authorLink.href;
-                              data.author = authorLink.textContent.trim();
-                }
-
-                // Extract post content and URL
-                const contentLink = postElement.querySelector('a[href*="/feed/update"]');
-                if (contentLink) {
-                              data.postUrl = contentLink.href;
-                              data.postText = contentLink.textContent.trim().substring(0, 300);
-                }
-
-                // Extract all visible text from the post
-                const allText = postElement.textContent;
-                if (allText) {
-                              data.postText = allText.trim().substring(0, 500);
-                }
-
-                // Try to extract timestamp
-                const timeElements = postElement.querySelectorAll('time');
-                if (timeElements.length > 0) {
-                              data.timestamp = timeElements[0].getAttribute('datetime') || timeElements[0].textContent;
-                }
-
-                // Extract hashtags
-                const hashtagLinks = postElement.querySelectorAll('a[href*="/feed/hashtag/"]');
-                hashtagLinks.forEach(tag => {
-                              const hashtag = tag.textContent.trim();
-                              if (hashtag && !data.hashtags.includes(hashtag)) {
-                                                data.hashtags.push(hashtag);
-                              }
-                });
-
-                // Extract all external links
-                const allLinks = postElement.querySelectorAll('a[href]');
-                allLinks.forEach(link => {
-                              const href = link.href;
-                              if (href && !href.includes('linkedin.com') && !data.imageUrls.includes(href)) {
-                                                data.imageUrls.push(href);
-                              }
-                });
-
-                return data;
-      } catch (error) {
-                console.error('Error extracting post:', error);
-                return null;
+    // ============================================================
+    // UPDATED EXTRACTION using recommended selectors
+    // ============================================================
+    
+    // Get the content container - find div.linked-area.flex-1 inside
+    let contentContainer = postElement;
+    const linkedArea = postElement.querySelector('div.linked-area.flex-1');
+    if (linkedArea) {
+      contentContainer = linkedArea;
+    }
+    
+    // EXTRACT POST TEXT - Use recommended methods:
+    // 1. Try p.entity-result__content-summary first (specific paragraph)
+    // 2. Fall back to .innerText on the container
+    const paragraphElement = contentContainer.querySelector('p.entity-result__content-summary');
+    if (paragraphElement) {
+      data.postText = paragraphElement.innerText.trim();
+    } else {
+      // Try alternative text selectors
+      const textElement = contentContainer.querySelector('.entity-result__summary') ||
+                         contentContainer.querySelector('[dir="ltr"]') ||
+                         contentContainer.querySelector('.break-words') ||
+                         contentContainer.querySelector('.update-components-text');
+      if (textElement) {
+        data.postText = textElement.innerText.trim();
+      } else {
+        // Last resort: use innerText on container (but limit length)
+        const fullText = contentContainer.innerText.trim();
+        data.postText = fullText.substring(0, 1000);
       }
+    }
+
+    // EXTRACT AUTHOR INFO
+    const authorSelectors = [
+      '.entity-result__title-text a',
+      'a.app-aware-link[href*="/in/"]',
+      'a[href*="/company/"]',
+      '.feed-shared-actor__name a',
+      'a[href*="/in/"]'
+    ];
+    
+    let authorLink = null;
+    for (const selector of authorSelectors) {
+      authorLink = postElement.querySelector(selector);
+      if (authorLink) break;
+    }
+    
+    if (authorLink) {
+      data.authorUrl = authorLink.href;
+      // Clean author name - remove "View X's profile" text
+      const authorNameEl = authorLink.querySelector('.entity-result__title-line span') ||
+                          authorLink.querySelector('.visually-hidden');
+      if (authorNameEl) {
+        data.author = authorNameEl.textContent.replace(/View.*profile/gi, '').trim();
+      } else {
+        data.author = authorLink.textContent.replace(/View.*profile/gi, '').trim();
+      }
+    }
+
+    // EXTRACT AUTHOR TITLE
+    const subtitleSelectors = [
+      '.entity-result__primary-subtitle',
+      '.entity-result__secondary-subtitle', 
+      '.feed-shared-actor__description'
+    ];
+    
+    for (const selector of subtitleSelectors) {
+      const subtitle = postElement.querySelector(selector);
+      if (subtitle && subtitle.textContent.trim()) {
+        data.authorTitle = subtitle.textContent.trim();
+        break;
+      }
+    }
+
+    // EXTRACT POST URL
+    const postLinkSelectors = [
+      'a[href*="/feed/update/"]',
+      'a[href*="/posts/"]',
+      '.entity-result__title-text a[href*="/feed/"]'
+    ];
+    
+    for (const selector of postLinkSelectors) {
+      const postLink = postElement.querySelector(selector);
+      if (postLink && postLink.href) {
+        data.postUrl = postLink.href.split('?')[0];
+        break;
+      }
+    }
+
+    // EXTRACT TIMESTAMP
+    const timeElement = postElement.querySelector('time');
+    if (timeElement) {
+      data.timestamp = timeElement.getAttribute('datetime') || timeElement.textContent.trim();
+    }
+
+    // EXTRACT HASHTAGS
+    const hashtagLinks = postElement.querySelectorAll('a[href*="/feed/hashtag/"]');
+    hashtagLinks.forEach(tag => {
+      const hashtag = tag.textContent.trim();
+      if (hashtag && !data.hashtags.includes(hashtag)) {
+        data.hashtags.push(hashtag);
+      }
+    });
+
+    // EXTRACT IMAGES
+    const images = postElement.querySelectorAll('img[src]:not([src*="static"]):not([src*="ghost"])');
+    images.forEach(img => {
+      if (img.src && !data.imageUrls.includes(img.src)) {
+        data.imageUrls.push(img.src);
+      }
+    });
+
+    // EXTRACT ENGAGEMENT METRICS (if available)
+    const socialCounts = postElement.querySelector('.social-details-social-counts');
+    if (socialCounts) {
+      const likesEl = socialCounts.querySelector('.social-details-social-counts__reactions-count');
+      if (likesEl) data.likes = likesEl.textContent.trim();
+      
+      const commentsEl = socialCounts.querySelector('.social-details-social-counts__item--comments');
+      if (commentsEl) data.comments = commentsEl.textContent.trim();
+      
+      const repostsEl = socialCounts.querySelector('.social-details-social-counts__item--reposts');
+      if (repostsEl) data.reposts = repostsEl.textContent.trim();
+    }
+
+    return data;
+  } catch (error) {
+    console.error('Error extracting post:', error);
+    return null;
+  }
 }
 
 function isDuplicate(newPost) {
-      return extractedPosts.some(post =>
-                post.postUrl === newPost.postUrl ||
-                (post.author === newPost.author && post.postText === newPost.postText)
-                                     );
+  return extractedPosts.some(post =>
+    post.postUrl === newPost.postUrl ||
+    (post.author === newPost.author && post.postText === newPost.postText)
+  );
 }
 
 async function autoScrollAndExtract() {
-      if (isExtracting) {
-                showStatus('Already extracting...', 'warning');
-                return;
-      }
+  if (isExtracting) {
+    showStatus('Already extracting...', 'warning');
+    return;
+  }
 
-      isExtracting = true;
-      showStatus('Auto-scrolling and extracting...', 'info');
+  isExtracting = true;
+  showStatus('Auto-scrolling and extracting...', 'info');
 
-      const initialCount = extractedPosts.length;
-      let scrollAttempts = 0;
-      const maxScrollAttempts = 20;
-      let noNewPostsCount = 0;
+  const initialCount = extractedPosts.length;
+  let scrollAttempts = 0;
+  const maxScrollAttempts = 30;
+  let noNewPostsCount = 0;
 
-      while (scrollAttempts < maxScrollAttempts && noNewPostsCount < 2) {
-                const beforeCount = extractedPosts.length;
+  while (scrollAttempts < maxScrollAttempts && noNewPostsCount < 3) {
+    const beforeCount = extractedPosts.length;
 
-                extractPosts();
+    extractPosts();
 
-                window.scrollBy(0, window.innerHeight);
+    window.scrollBy(0, window.innerHeight);
 
-                await sleep(2000);
+    await sleep(2000);
 
-                scrollAttempts++;
+    scrollAttempts++;
 
-                if (extractedPosts.length === beforeCount) {
-                              noNewPostsCount++;
-                } else {
-                              noNewPostsCount = 0;
-                }
+    if (extractedPosts.length === beforeCount) {
+      noNewPostsCount++;
+    } else {
+      noNewPostsCount = 0;
+    }
 
-                showStatus(`Scrolling... Found ${extractedPosts.length} posts`, 'info');
-      }
+    showStatus(`Scrolling... Found ${extractedPosts.length} posts`, 'info');
+  }
 
-      isExtracting = false;
-      const newPosts = extractedPosts.length - initialCount;
-      showStatus(`Complete! Extracted ${newPosts} new posts. Total: ${extractedPosts.length}`, 'success');
+  isExtracting = false;
+  const newPosts = extractedPosts.length - initialCount;
+  showStatus(`Complete! Extracted ${newPosts} new posts. Total: ${extractedPosts.length}`, 'success');
 }
 
 function sleep(ms) {
-      return new Promise(resolve => setTimeout(resolve, ms));
+  return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 function exportData(format) {
-      if (extractedPosts.length === 0) {
-                showStatus('No posts to export', 'warning');
-                return;
-      }
+  if (extractedPosts.length === 0) {
+    showStatus('No posts to export', 'warning');
+    return;
+  }
 
-      let content, mimeType, filename;
-      const timestamp = new Date().toISOString().split('T')[0];
+  let content, mimeType, filename;
+  const timestamp = new Date().toISOString().split('T')[0];
 
-      switch(format) {
-        case 'json':
-                      content = JSON.stringify(extractedPosts, null, 2);
-                      mimeType = 'application/json';
-                      filename = `linkedin_saved_posts_${timestamp}.json`;
-                      break;
+  switch(format) {
+    case 'json':
+      content = JSON.stringify(extractedPosts, null, 2);
+      mimeType = 'application/json';
+      filename = `linkedin_saved_posts_${timestamp}.json`;
+      break;
 
-        case 'csv':
-                      content = convertToCSV(extractedPosts);
-                      mimeType = 'text/csv';
-                      filename = `linkedin_saved_posts_${timestamp}.csv`;
-                      break;
+    case 'csv':
+      content = convertToCSV(extractedPosts);
+      mimeType = 'text/csv';
+      filename = `linkedin_saved_posts_${timestamp}.csv`;
+      break;
 
-        case 'md':
-                      content = convertToMarkdown(extractedPosts);
-                      mimeType = 'text/markdown';
-                      filename = `linkedin_saved_posts_${timestamp}.md`;
-                      break;
-      }
+    case 'md':
+      content = convertToMarkdown(extractedPosts);
+      mimeType = 'text/markdown';
+      filename = `linkedin_saved_posts_${timestamp}.md`;
+      break;
+  }
 
-      const blob = new Blob([content], { type: mimeType });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      a.click();
-      URL.revokeObjectURL(url);
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
 
-      showStatus(`Exported ${extractedPosts.length} posts as ${format.toUpperCase()}`, 'success');
+  showStatus(`Exported ${extractedPosts.length} posts as ${format.toUpperCase()}`, 'success');
 }
 
 function convertToCSV(posts) {
-      const headers = ['Author', 'Author URL', 'Post Text', 'Post URL', 'Timestamp', 'Hashtags', 'Extracted Date'];
+  const headers = ['Author', 'Author Title', 'Author URL', 'Post Text', 'Post URL', 'Timestamp', 'Likes', 'Comments', 'Reposts', 'Hashtags', 'Extracted Date'];
 
-      const escape = (str) => {
-                if (!str) return '';
-                return `"${String(str).replace(/"/g, '""')}"`;
-      };
+  const escape = (str) => {
+    if (!str) return '';
+    return `"${String(str).replace(/"/g, '""')}"`;
+  };
 
-      const rows = posts.map(post => [
-                escape(post.author),
-                escape(post.authorUrl),
-                escape(post.postText),
-                escape(post.postUrl),
-                escape(post.timestamp),
-                escape(post.hashtags.join(', ')),
-                escape(new Date(post.extractedAt).toLocaleString())
-            ].join(','));
+  const rows = posts.map(post => [
+    escape(post.author),
+    escape(post.authorTitle),
+    escape(post.authorUrl),
+    escape(post.postText),
+    escape(post.postUrl),
+    escape(post.timestamp),
+    escape(post.likes),
+    escape(post.comments),
+    escape(post.reposts),
+    escape(post.hashtags.join(', ')),
+    escape(new Date(post.extractedAt).toLocaleString())
+  ].join(','));
 
-      return [headers.join(','), ...rows].join('\n');
+  return [headers.join(','), ...rows].join('\n');
 }
 
 function convertToMarkdown(posts) {
-      let md = `# LinkedIn Saved Posts Export\n\n`;
-      md += `**Exported:** ${new Date().toLocaleString()}\n`;
-      md += `**Total Posts:** ${posts.length}\n\n`;
-      md += `---\n\n`;
+  let md = `# LinkedIn Saved Posts Export\n\n`;
+  md += `**Exported:** ${new Date().toLocaleString()}\n`;
+  md += `**Total Posts:** ${posts.length}\n\n`;
+  md += `---\n\n`;
 
-      posts.forEach((post, index) => {
-                md += `## Post ${index + 1}\n\n`;
-                if (post.author) md += `**Author:** ${post.author}\n\n`;
-                if (post.timestamp) md += `**Posted:** ${post.timestamp}\n\n`;
-                if (post.postUrl) md += `**Link:** [View on LinkedIn](${post.postUrl})\n\n`;
-                md += `### Content\n\n${post.postText}\n\n`;
-                if (post.hashtags.length > 0) md += `**Tags:** ${post.hashtags.join(' ')}\n\n`;
-                md += `---\n\n`;
-      });
+  posts.forEach((post, index) => {
+    md += `## Post ${index + 1}\n\n`;
+    if (post.author) md += `**Author:** [${post.author}](${post.authorUrl})\n\n`;
+    if (post.authorTitle) md += `**Title:** ${post.authorTitle}\n\n`;
+    if (post.timestamp) md += `**Posted:** ${post.timestamp}\n\n`;
+    if (post.postUrl) md += `**Link:** [View on LinkedIn](${post.postUrl})\n\n`;
+    md += `### Content\n\n${post.postText}\n\n`;
+    if (post.hashtags.length > 0) md += `**Tags:** ${post.hashtags.join(' ')}\n\n`;
+    if (post.likes || post.comments || post.reposts) {
+      md += `**Engagement:** `;
+      if (post.likes) md += `👍 ${post.likes} `;
+      if (post.comments) md += `💬 ${post.comments} `;
+      if (post.reposts) md += `🔄 ${post.reposts}`;
+      md += `\n\n`;
+    }
+    md += `---\n\n`;
+  });
 
-      return md;
+  return md;
 }
 
 function clearData() {
-      if (confirm(`Clear all ${extractedPosts.length} posts?`)) {
-                extractedPosts = [];
-                chrome.storage.local.set({ savedPosts: [] });
-                updatePostCount();
-                showStatus('All data cleared', 'success');
-      }
+  if (confirm(`Clear all ${extractedPosts.length} posts?`)) {
+    extractedPosts = [];
+    chrome.storage.local.set({ savedPosts: [] });
+    updatePostCount();
+    showStatus('All data cleared', 'success');
+  }
 }
 
 // Initialize
 function init() {
-      if (window.location.href.includes('/my-items/saved-posts')) {
-                injectStyles();
-                createExportButton();
-                console.log('LinkedIn Export Extension initialized');
-      }
+  if (window.location.href.includes('/my-items/saved-posts')) {
+    injectStyles();
+    createExportButton();
+    console.log('LinkedIn Export Extension initialized with updated selectors');
+  }
 }
 
 if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', init);
+  document.addEventListener('DOMContentLoaded', init);
 } else {
-      init();
+  init();
 }
 
 setTimeout(init, 1000);

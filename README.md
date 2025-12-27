@@ -1,28 +1,33 @@
-# LinkedIn Saved Posts Exporter - Fixed Version
+# LinkedIn Saved Posts Exporter - v2.1.0
 
-## What Was Fixed
+## What's New in v2.1.0
 
-The main issue was that the `extractPostsFromPage()` function wasn't properly returning data to the popup. The fixes include:
+Updated the extraction logic to use LinkedIn's recommended selectors for better reliability:
 
-1. **Changed from callback to async/await**: The old code used callbacks which didn't work properly with `chrome.scripting.executeScript`. Now uses modern async/await.
+### Key Selectors Used
 
-2. **Added better error handling**: Wrapped extraction in try-catch blocks to show meaningful error messages.
+Based on LinkedIn's DOM structure:
 
-3. **Fixed for Saved Posts page**: Added specific selector `.entity-result__content-container` which is the actual container used on LinkedIn's saved posts page (`/my-items/saved-posts/`).
+- **Container**: `div.linked-area.flex-1` - Contains all post content
+- **Direct text**: Use `.innerText` on the container to get full post text  
+- **Paragraph**: `p.entity-result__content-summary` - The actual text paragraph (if you need a more specific element)
+- **Parent context**: Each post is wrapped in a `<li>` element within `ul[role="list"]`
 
-4. **Multiple extraction strategies**: Now handles three different LinkedIn structures:
-   - Saved posts page (`.entity-result__content-container`)
-   - Posts with `data-update-id` attribute
-   - List items (`ul[role="list"] > li`)
-   - Regular feed posts
+### JavaScript Extraction Pattern
 
-5. **Auto-expand "See more" buttons**: Automatically clicks "See more" buttons to get full post text before extraction.
+```javascript
+// Get all post content elements
+const postElements = document.querySelectorAll('ul[role="list"] > li div.linked-area.flex-1');
 
-6. **Enhanced text extraction**: Uses `[class*="update-components-text"]` selector for posts with `data-update-id`.
+// Extract text from each post
+const postTexts = Array.from(postElements).map(element => element.innerText);
 
-7. **Added console logging**: More detailed logging to help debug if posts aren't being found.
-
-8. **Better content extraction**: More robust selectors for extracting post text, author info, and engagement metrics.
+// Or for more specific text:
+const postTexts = Array.from(postElements).map(element => {
+  const paragraph = element.querySelector('p.entity-result__content-summary');
+  return paragraph ? paragraph.innerText : element.innerText;
+});
+```
 
 ## Installation
 
@@ -41,9 +46,17 @@ The main issue was that the `extractPostsFromPage()` function wasn't properly re
 4. Or click "Auto-Scroll & Extract All" to automatically scroll and get all posts
 5. Export in your preferred format (JSON, CSV, or Markdown)
 
+## Files Included
+
+- `manifest.json` - Extension configuration
+- `popup.html` - Extension popup UI
+- `popup.js` - Main extraction logic with updated selectors
+- `content.js` - Content script with floating button (alternative interface)
+- `README.md` - This file
+
 ## Troubleshooting
 
-If still getting 0 posts:
+If you're getting 0 posts:
 
 1. **Open DevTools Console** (F12) while on LinkedIn saved posts page
 2. Click the extension and try extracting
@@ -52,15 +65,27 @@ If still getting 0 posts:
    - "Total posts extracted: X"
    
 If you see "Total posts extracted: 0":
-- LinkedIn may have changed their HTML structure
+- LinkedIn may have changed their HTML structure again
 - Try scrolling down manually first, then extract
 - Check that you're on the correct page (/my-items/saved-posts/)
 
-## Files Included
+## Manual Testing
 
-- `manifest.json` - Extension configuration
-- `popup.html` - Extension popup UI
-- `popup.js` - Fixed extraction logic with async/await
-- `README.md` - This file
+You can test the selectors in your browser console:
 
-Note: You'll need to create placeholder icon files (icon16.png, icon48.png, icon128.png) or remove the icon references from manifest.json.
+```javascript
+// Test if posts are found
+document.querySelectorAll('ul[role="list"] > li div.linked-area.flex-1').length
+
+// Get first post text
+document.querySelector('ul[role="list"] > li div.linked-area.flex-1')?.innerText
+
+// Get specific paragraph
+document.querySelector('p.entity-result__content-summary')?.innerText
+```
+
+## Version History
+
+- **v2.1.0** - Updated to use recommended LinkedIn selectors (div.linked-area.flex-1, p.entity-result__content-summary)
+- **v2.0.0** - Added async/await, better error handling, multiple extraction strategies
+- **v1.0.0** - Initial release
