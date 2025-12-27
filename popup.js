@@ -156,6 +156,41 @@ function isDuplicate(newPost) {
   );
 }
 
+// =====================================================
+// URL EXTRACTION FUNCTIONS (NEW)
+// =====================================================
+
+// Function to extract URLs from postText
+function extractUrlsFromText(text) {
+  if (!text || typeof text !== 'string') return [];
+  
+  // Regex pattern to match URLs (including lnkd.in short links)
+  const urlPattern = /(?:https?:\/\/|www\.)[^\s<>"')\]]+/gi;
+  
+  const matches = text.match(urlPattern) || [];
+  
+  // Clean up URLs (remove trailing punctuation)
+  const cleanedUrls = matches.map(url => {
+    return url.replace(/[.,;:!?)}\]]+$/, '');
+  });
+  
+  // Remove duplicates
+  return [...new Set(cleanedUrls)];
+}
+
+// Function to add extracted URLs to posts
+function enrichPostsWithUrls(posts) {
+  return posts.map(post => {
+    const extractedUrls = extractUrlsFromText(post.postText);
+    return {
+      ...post,
+      extractedUrls: extractedUrls
+    };
+  });
+}
+
+// =====================================================
+
 function exportData(format) {
   if (extractedPosts.length === 0) {
     showStatus('⚠️ No posts to export', 'error');
@@ -167,7 +202,9 @@ function exportData(format) {
 
   switch(format) {
     case 'json':
-      content = JSON.stringify(extractedPosts, null, 2);
+      // Enrich posts with extracted URLs before JSON export
+      const enrichedPostsJson = enrichPostsWithUrls(extractedPosts);
+      content = JSON.stringify(enrichedPostsJson, null, 2);
       mimeType = 'application/json';
       filename = `linkedin_saved_posts_${timestamp}.json`;
       break;
@@ -197,14 +234,17 @@ function exportData(format) {
 }
 
 function convertToCSV(posts) {
-  const headers = ['Author', 'Author Title', 'Author URL', 'Post Text', 'Post URL', 'Timestamp', 'Likes', 'Comments', 'Reposts', 'Hashtags', 'Image URLs', 'Extracted Date'];
+  // Enrich posts with extracted URLs
+  const enrichedPosts = enrichPostsWithUrls(posts);
+  
+  const headers = ['Author', 'Author Title', 'Author URL', 'Post Text', 'Post URL', 'Timestamp', 'Likes', 'Comments', 'Reposts', 'Hashtags', 'Image URLs', 'Extracted URLs', 'Extracted Date'];
   
   const escape = (str) => {
     if (str === null || str === undefined) return '';
     return `"${String(str).replace(/"/g, '""')}"`;
   };
 
-  const rows = posts.map(post => [
+  const rows = enrichedPosts.map(post => [
     escape(post.author),
     escape(post.authorTitle),
     escape(post.authorUrl),
@@ -216,6 +256,7 @@ function convertToCSV(posts) {
     escape(post.reposts),
     escape(post.hashtags.join(', ')),
     escape(post.imageUrls.join(', ')),
+    escape(post.extractedUrls.join(', ')),
     escape(new Date(post.extractedAt).toLocaleString())
   ].join(','));
 
@@ -223,12 +264,15 @@ function convertToCSV(posts) {
 }
 
 function convertToMarkdown(posts) {
+  // Enrich posts with extracted URLs
+  const enrichedPosts = enrichPostsWithUrls(posts);
+  
   let md = `# LinkedIn Saved Posts Export\n\n`;
   md += `**Exported:** ${new Date().toLocaleString()}\n`;
   md += `**Total Posts:** ${posts.length}\n\n`;
   md += `---\n\n`;
 
-  posts.forEach((post, index) => {
+  enrichedPosts.forEach((post, index) => {
     md += `## Post ${index + 1}\n\n`;
     md += `**Author:** [${post.author}](${post.authorUrl})\n\n`;
     if (post.authorTitle) md += `**Title:** ${post.authorTitle}\n\n`;
@@ -240,6 +284,15 @@ function convertToMarkdown(posts) {
     
     if (post.hashtags.length > 0) {
       md += `**Hashtags:** ${post.hashtags.join(' ')}\n\n`;
+    }
+    
+    // NEW: Add extracted URLs section
+    if (post.extractedUrls && post.extractedUrls.length > 0) {
+      md += `**Extracted URLs:**\n`;
+      post.extractedUrls.forEach(url => {
+        md += `- ${url}\n`;
+      });
+      md += `\n`;
     }
     
     if (post.likes || post.comments || post.reposts) {
