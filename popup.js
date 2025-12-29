@@ -217,6 +217,42 @@ function enrichPostsWithUrls(posts) {
 }
 
 // =====================================================
+<<<<<<< HEAD
+=======
+// URL EXTRACTION FUNCTIONS
+// =====================================================
+
+// Function to extract URLs from postText
+function extractUrlsFromText(text) {
+  if (!text || typeof text !== 'string') return [];
+  
+  // Regex pattern to match URLs (including lnkd.in short links)
+  const urlPattern = /(?:https?:\/\/|www\.)[^\s<>"')\]]+/gi;
+  
+  const matches = text.match(urlPattern) || [];
+  
+  // Clean up URLs (remove trailing punctuation)
+  const cleanedUrls = matches.map(url => {
+    return url.replace(/[.,;:!?)}\]]+$/, '');
+  });
+  
+  // Remove duplicates
+  return [...new Set(cleanedUrls)];
+}
+
+// Function to add extracted URLs to posts
+function enrichPostsWithUrls(posts) {
+  return posts.map(post => {
+    const extractedUrls = extractUrlsFromText(post.postText);
+    return {
+      ...post,
+      extractedUrls: extractedUrls
+    };
+  });
+}
+
+// =====================================================
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
 
 function exportData(format) {
   if (extractedPosts.length === 0) {
@@ -229,6 +265,10 @@ function exportData(format) {
 
   switch(format) {
     case 'json':
+<<<<<<< HEAD
+=======
+      // Enrich posts with extracted URLs before JSON export
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
       const enrichedPostsJson = enrichPostsWithUrls(extractedPosts);
       content = JSON.stringify(enrichedPostsJson, null, 2);
       mimeType = 'application/json';
@@ -260,6 +300,10 @@ function exportData(format) {
 }
 
 function convertToCSV(posts) {
+<<<<<<< HEAD
+=======
+  // Enrich posts with extracted URLs
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
   const enrichedPosts = enrichPostsWithUrls(posts);
   
   const headers = ['Author', 'Author Title', 'Author URL', 'Post Text', 'Post URL', 'Timestamp', 'Likes', 'Comments', 'Reposts', 'Hashtags', 'Image URLs', 'Extracted URLs', 'Extracted Date'];
@@ -279,9 +323,15 @@ function convertToCSV(posts) {
     escape(post.likes),
     escape(post.comments),
     escape(post.reposts),
+<<<<<<< HEAD
     escape(post.hashtags ? post.hashtags.join(', ') : ''),
     escape(post.imageUrls ? post.imageUrls.join(', ') : ''),
     escape(post.extractedUrls ? post.extractedUrls.join(', ') : ''),
+=======
+    escape(post.hashtags.join(', ')),
+    escape(post.imageUrls.join(', ')),
+    escape(post.extractedUrls.join(', ')),
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
     escape(new Date(post.extractedAt).toLocaleString())
   ].join(','));
 
@@ -289,6 +339,10 @@ function convertToCSV(posts) {
 }
 
 function convertToMarkdown(posts) {
+<<<<<<< HEAD
+=======
+  // Enrich posts with extracted URLs
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
   const enrichedPosts = enrichPostsWithUrls(posts);
   
   let md = `# LinkedIn Saved Posts Export\n\n`;
@@ -310,6 +364,10 @@ function convertToMarkdown(posts) {
       md += `**Hashtags:** ${post.hashtags.join(' ')}\n\n`;
     }
     
+<<<<<<< HEAD
+=======
+    // Add extracted URLs section
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
     if (post.extractedUrls && post.extractedUrls.length > 0) {
       md += `**Extracted URLs:**\n`;
       post.extractedUrls.forEach(url => {
@@ -365,6 +423,10 @@ async function clearData() {
 function extractPostsFromPage() {
   const posts = [];
   
+<<<<<<< HEAD
+=======
+  // For LinkedIn Saved Posts page, find the list items containing saved posts
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
   const postSelectors = [
     'li.reusable-search__result-container',
     '.entity-result',
@@ -425,6 +487,7 @@ function extractPostsFromPage() {
       const isListItem = postElement.tagName === 'LI';
       
       if (isSavedPostsPage) {
+<<<<<<< HEAD
         // Extract author from entity-result__content-actor (v2.2.0 feature)
         const contentActorElement = postElement.querySelector('.entity-result__content-actor');
         if (contentActorElement) {
@@ -432,6 +495,22 @@ function extractPostsFromPage() {
           console.log(`Found content actor text: ${actorText}`);
           
           if (actorText) {
+=======
+        // ============================================================
+        // NEW: Extract author from entity-result__content-actor
+        // Target: entity-result__content-actor pt0 t-12 t-black--light
+        // ============================================================
+        const contentActorElement = postElement.querySelector('.entity-result__content-actor');
+        if (contentActorElement) {
+          // The content actor contains the original post author info
+          // Usually formatted like "Author Name • Title/Description"
+          const actorText = contentActorElement.textContent.trim();
+          console.log(`Found content actor text: ${actorText}`);
+          
+          // Parse the actor text - typically "Name • Title" or just text
+          if (actorText) {
+            // Split by bullet point or other separators
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
             const parts = actorText.split(/[•·|]/);
             if (parts.length >= 1) {
               data.author = parts[0].trim();
@@ -441,23 +520,39 @@ function extractPostsFromPage() {
             }
           }
           
+<<<<<<< HEAD
+=======
+          // Try to find author URL within the content actor
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
           const actorLink = contentActorElement.querySelector('a[href*="/in/"], a[href*="/company/"]');
           if (actorLink) {
             data.authorUrl = actorLink.href;
           }
         }
         
+<<<<<<< HEAD
         // Fallback author extraction
+=======
+        // Fallback: Extract author name from the title link if content-actor didn't work
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
         if (!data.author) {
           const titleTextContainer = postElement.querySelector('.entity-result__title-text');
           if (titleTextContainer) {
             const authorLink = titleTextContainer.querySelector('a');
             if (authorLink) {
               data.authorUrl = authorLink.href;
+<<<<<<< HEAD
+=======
+              // Get the visible author name from aria-hidden span (avoids "View profile" text)
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
               const authorNameSpan = authorLink.querySelector('span[aria-hidden="true"]');
               if (authorNameSpan) {
                 data.author = authorNameSpan.textContent.trim();
               } else {
+<<<<<<< HEAD
+=======
+                // Fallback: get first text node or span
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
                 const firstSpan = authorLink.querySelector('span');
                 if (firstSpan) {
                   data.author = firstSpan.textContent.trim();
@@ -477,6 +572,10 @@ function extractPostsFromPage() {
           }
         }
 
+<<<<<<< HEAD
+=======
+        // Extract author title/subtitle if not already extracted from content-actor
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
         if (!data.authorTitle) {
           const subtitleEl = postElement.querySelector('.entity-result__primary-subtitle');
           if (subtitleEl) {
@@ -484,7 +583,11 @@ function extractPostsFromPage() {
           }
         }
 
+<<<<<<< HEAD
         // Extract post text
+=======
+        // Extract post text from entity-result__content-summary
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
         const contentSummary = postElement.querySelector('.entity-result__content-summary');
         if (contentSummary) {
           const textParagraph = contentSummary.querySelector('p');
@@ -510,7 +613,11 @@ function extractPostsFromPage() {
           }
         }
 
+<<<<<<< HEAD
         // Extract post URL
+=======
+        // Extract post URL from saved posts
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
         const postLinkSelectors = [
           'a[href*="/feed/update/"]',
           'a[href*="/posts/"]',

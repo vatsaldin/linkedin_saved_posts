@@ -1,8 +1,16 @@
+<<<<<<< HEAD
 # LinkedIn Saved Posts Exporter - v2.3.0
 
 ## What's New in v2.3.0
 
 **IndexedDB Caching** - Posts are now stored in a local IndexedDB database for persistent caching across sessions.
+=======
+# LinkedIn Saved Posts Exporter - v2.2.0
+
+## What's New in v2.2.0
+
+Updated the extraction logic to use the `entity-result__content-actor` class for better author extraction from LinkedIn's saved posts page.
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
 
 ### New Features
 - **Persistent Storage**: Previously extracted posts load instantly from IndexedDB cache
@@ -22,6 +30,32 @@ Based on LinkedIn's DOM structure:
 - **Post Text**: `p.entity-result__content-summary` - The actual text paragraph
 - **Parent context**: Each post is wrapped in a `<li>` element within `ul[role="list"]`
 
+<<<<<<< HEAD
+=======
+### JavaScript Extraction Pattern
+
+```javascript
+// Get author from content-actor element
+const contentActorElement = postElement.querySelector('.entity-result__content-actor');
+if (contentActorElement) {
+  const actorText = contentActorElement.textContent.trim();
+  // Parse "Author Name • Title" format
+  const parts = actorText.split(/[•·|]/);
+  const authorName = parts[0]?.trim();
+  const authorTitle = parts.slice(1).join(' ').trim();
+}
+
+// Get all post content elements
+const postElements = document.querySelectorAll('ul[role="list"] > li');
+
+// Extract text from each post
+const postTexts = Array.from(postElements).map(element => {
+  const paragraph = element.querySelector('p.entity-result__content-summary');
+  return paragraph ? paragraph.innerText : element.innerText;
+});
+```
+
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
 ## Installation
 
 1. Open Chrome and go to `chrome://extensions/`
@@ -87,6 +121,7 @@ await postsDB.clearAllPosts();
 
 ## Troubleshooting
 
+<<<<<<< HEAD
 ### If posts aren't being cached:
 
 1. **Check DevTools Console** (F12) for IndexedDB errors
@@ -94,6 +129,9 @@ await postsDB.clearAllPosts();
 3. **Check storage quota**: IndexedDB has generous limits but ensure you haven't exceeded them
 
 ### If you're getting 0 posts or empty author fields:
+=======
+If you're getting 0 posts or empty author fields:
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
 
 1. **Open DevTools Console** (F12) while on LinkedIn saved posts page
 2. Click the extension and try extracting
@@ -112,7 +150,11 @@ If you see "Total posts extracted: 0":
 Test selectors in browser console:
 
 ```javascript
+<<<<<<< HEAD
 // Test content-actor elements (for author info)
+=======
+// Test if content-actor elements are found (for author info)
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
 document.querySelectorAll('.entity-result__content-actor').length
 
 // Get first author info
@@ -142,9 +184,14 @@ postsDB.getStats().then(stats => console.log('Stats:', stats));
 
 ## Version History
 
+<<<<<<< HEAD
 - **v2.3.0** - Added IndexedDB caching for persistent storage and deduplication
 - **v2.2.0** - Added extraction from `entity-result__content-actor` class for better author details
 - **v2.1.0** - Updated to use recommended LinkedIn selectors
+=======
+- **v2.2.0** - Added extraction from `entity-result__content-actor` class for better author details
+- **v2.1.0** - Updated to use recommended LinkedIn selectors (div.linked-area.flex-1, p.entity-result__content-summary)
+>>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
 - **v2.0.0** - Added async/await, better error handling, multiple extraction strategies
 - **v1.0.0** - Initial release
 
