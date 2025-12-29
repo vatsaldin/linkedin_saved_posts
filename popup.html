@@ -145,6 +145,18 @@
       font-size: 14px;
       color: #666;
       margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .cache-badge {
+      background: #10b981;
+      color: white;
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-weight: 500;
     }
 
     .stat-item {
@@ -230,7 +242,7 @@
     </div>
 
     <div class="stats">
-      <h3>📈 Statistics</h3>
+      <h3>📈 Statistics <span class="cache-badge">IndexedDB</span></h3>
       <div class="stat-item">
         <span class="stat-label">Posts Extracted</span>
         <span class="stat-value" id="postCount">0</span>
@@ -274,6 +286,8 @@
     Click extension icon from saved posts page
   </div>
 
+  <!-- Load database first, then popup logic -->
+  <script src="db.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

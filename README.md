@@ -1,33 +1,26 @@
-# LinkedIn Saved Posts Exporter - v2.1.0
+# LinkedIn Saved Posts Exporter - v2.3.0
 
-## What's New in v2.1.0
+## What's New in v2.3.0
 
-Updated the extraction logic to use LinkedIn's recommended selectors for better reliability:
+**IndexedDB Caching** - Posts are now stored in a local IndexedDB database for persistent caching across sessions.
 
-### Key Selectors Used
+### New Features
+- **Persistent Storage**: Previously extracted posts load instantly from IndexedDB cache
+- **Automatic Deduplication**: Duplicate posts are detected and skipped automatically
+- **Larger Capacity**: IndexedDB can handle thousands of posts (vs localStorage limits)
+- **Backward Compatibility**: Automatically migrates existing data from chrome.storage
+- **Duplicate Reporting**: Status messages now show "X new posts (Y duplicates skipped)"
+
+### Key Selectors Used (from v2.2.0)
 
 Based on LinkedIn's DOM structure:
 
+- **Author Info**: `div.entity-result__content-actor` - Contains the original post author details
+  - Full class: `entity-result__content-actor pt0 t-12 t-black--light`
+  - Typically contains "Author Name • Title/Description" format
 - **Container**: `div.linked-area.flex-1` - Contains all post content
-- **Direct text**: Use `.innerText` on the container to get full post text  
-- **Paragraph**: `p.entity-result__content-summary` - The actual text paragraph (if you need a more specific element)
+- **Post Text**: `p.entity-result__content-summary` - The actual text paragraph
 - **Parent context**: Each post is wrapped in a `<li>` element within `ul[role="list"]`
-
-### JavaScript Extraction Pattern
-
-```javascript
-// Get all post content elements
-const postElements = document.querySelectorAll('ul[role="list"] > li div.linked-area.flex-1');
-
-// Extract text from each post
-const postTexts = Array.from(postElements).map(element => element.innerText);
-
-// Or for more specific text:
-const postTexts = Array.from(postElements).map(element => {
-  const paragraph = element.querySelector('p.entity-result__content-summary');
-  return paragraph ? paragraph.innerText : element.innerText;
-});
-```
 
 ## Installation
 
@@ -46,21 +39,66 @@ const postTexts = Array.from(postElements).map(element => {
 4. Or click "Auto-Scroll & Extract All" to automatically scroll and get all posts
 5. Export in your preferred format (JSON, CSV, or Markdown)
 
+**Note:** All extracted posts are automatically cached in IndexedDB. When you reopen the extension, your previously extracted posts will be loaded from cache.
+
 ## Files Included
 
-- `manifest.json` - Extension configuration
-- `popup.html` - Extension popup UI
-- `popup.js` - Main extraction logic with updated selectors
+- `manifest.json` - Extension configuration (v2.3.0)
+- `popup.html` - Extension popup UI with IndexedDB badge
+- `popup.js` - Main extraction logic with IndexedDB integration
+- `db.js` - **NEW** IndexedDB database utility for caching
 - `content.js` - Content script with floating button (alternative interface)
 - `README.md` - This file
 
+## Database API
+
+The `db.js` module provides these methods:
+
+```javascript
+// Initialize database
+await postsDB.init();
+
+// Add posts with automatic deduplication
+const result = await postsDB.addPosts(posts);
+// Returns: { addedCount: 5, duplicateCount: 2, total: 25 }
+
+// Get all cached posts
+const posts = await postsDB.getAllPosts();
+
+// Search posts by text
+const results = await postsDB.searchPosts('machine learning');
+
+// Get posts by author
+const authorPosts = await postsDB.getPostsByAuthor('John Doe');
+
+// Get statistics
+const stats = await postsDB.getStats();
+// Returns: { totalPosts, uniqueAuthors, lastExtraction, ... }
+
+// Export all data (for backup)
+const backup = await postsDB.exportAll();
+
+// Import data (restore from backup)
+await postsDB.importData(backup, clearExisting: false);
+
+// Clear all cached data
+await postsDB.clearAllPosts();
+```
+
 ## Troubleshooting
 
-If you're getting 0 posts:
+### If posts aren't being cached:
+
+1. **Check DevTools Console** (F12) for IndexedDB errors
+2. **Verify database exists**: In DevTools → Application → IndexedDB → `LinkedInPostsDB`
+3. **Check storage quota**: IndexedDB has generous limits but ensure you haven't exceeded them
+
+### If you're getting 0 posts or empty author fields:
 
 1. **Open DevTools Console** (F12) while on LinkedIn saved posts page
 2. Click the extension and try extracting
 3. Look for console messages that show:
+   - "Found content actor text: ..."
    - "Found X posts using selector: ..."
    - "Total posts extracted: X"
    
@@ -71,21 +109,45 @@ If you see "Total posts extracted: 0":
 
 ## Manual Testing
 
-You can test the selectors in your browser console:
+Test selectors in browser console:
 
 ```javascript
+// Test content-actor elements (for author info)
+document.querySelectorAll('.entity-result__content-actor').length
+
+// Get first author info
+document.querySelector('.entity-result__content-actor')?.textContent.trim()
+
 // Test if posts are found
-document.querySelectorAll('ul[role="list"] > li div.linked-area.flex-1').length
+document.querySelectorAll('ul[role="list"] > li').length
 
 // Get first post text
-document.querySelector('ul[role="list"] > li div.linked-area.flex-1')?.innerText
-
-// Get specific paragraph
 document.querySelector('p.entity-result__content-summary')?.innerText
+```
+
+## Testing IndexedDB
+
+```javascript
+// In extension popup console:
+
+// Check database exists
+indexedDB.databases().then(dbs => console.log(dbs));
+
+// Get all posts from cache
+postsDB.getAllPosts().then(posts => console.log('Cached posts:', posts.length));
+
+// Get statistics
+postsDB.getStats().then(stats => console.log('Stats:', stats));
 ```
 
 ## Version History
 
-- **v2.1.0** - Updated to use recommended LinkedIn selectors (div.linked-area.flex-1, p.entity-result__content-summary)
+- **v2.3.0** - Added IndexedDB caching for persistent storage and deduplication
+- **v2.2.0** - Added extraction from `entity-result__content-actor` class for better author details
+- **v2.1.0** - Updated to use recommended LinkedIn selectors
 - **v2.0.0** - Added async/await, better error handling, multiple extraction strategies
 - **v1.0.0** - Initial release
+
+## Privacy
+
+All data is stored locally in your browser's IndexedDB. No data is sent to any external servers.

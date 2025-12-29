@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "LinkedIn Saved Posts Exporter",
-  "version": "2.1.0",
-  "description": "Export your LinkedIn saved posts - Click the extension icon to use",
+  "version": "2.3.0",
+  "description": "Export your LinkedIn saved posts with IndexedDB caching - Click the extension icon to use",
   "permissions": [
     "activeTab",
     "storage",
