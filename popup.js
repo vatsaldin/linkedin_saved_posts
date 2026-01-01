@@ -1,16 +1,26 @@
+/**
+ * LinkedIn Saved Posts Exporter - Popup Script
+ * Version: 2.5.0
+ * 
+ * IMPORTANT: Uses chrome.storage.local for data sharing between popup and content script.
+ * IndexedDB cannot be shared between extension popup (chrome-extension:// origin) and 
+ * content scripts (linkedin.com origin).
+ */
+
 let extractedPosts = [];
 let isExtracting = false;
 
-// Initialize database and load data on popup open
+// Initialize and load data on popup open
 async function initializePopup() {
   try {
-    // Initialize database
+    // Initialize extension's IndexedDB for local caching
     await postsDB.init();
     
-    // Load posts from IndexedDB
-    extractedPosts = await postsDB.getAllPosts();
+    // Sync from chrome.storage (where content script saves data)
+    await syncFromChromeStorage();
     
-    // Get stats
+    // Load posts from extension's IndexedDB
+    extractedPosts = await postsDB.getAllPosts();
     const stats = await postsDB.getStats();
     
     updateStats();
@@ -20,40 +30,38 @@ async function initializePopup() {
         new Date(stats.lastExtraction).toLocaleString();
     }
     
-    console.log(`Loaded ${extractedPosts.length} posts from IndexedDB cache`);
-    
-    // Migrate from chrome.storage if needed (backward compatibility)
-    await migrateFromChromeStorage();
+    console.log(`Loaded ${extractedPosts.length} posts from cache`);
     
   } catch (error) {
     console.error('Error initializing popup:', error);
-    // Fallback to chrome.storage if IndexedDB fails
     fallbackToChromeStorage();
   }
 }
 
-// Migrate data from chrome.storage to IndexedDB (one-time migration)
-async function migrateFromChromeStorage() {
-  chrome.storage.local.get(['savedPosts', 'lastExtraction'], async (result) => {
-    if (result.savedPosts && result.savedPosts.length > 0) {
-      const importResult = await postsDB.addPosts(result.savedPosts);
-      
-      if (importResult.addedCount > 0) {
-        console.log(`Migrated ${importResult.addedCount} posts from chrome.storage to IndexedDB`);
-        extractedPosts = await postsDB.getAllPosts();
-        updateStats();
+// Sync posts from chrome.storage (content script saves here)
+async function syncFromChromeStorage() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get(['linkedinPosts', 'lastExtraction'], async (result) => {
+      if (result.linkedinPosts && result.linkedinPosts.length > 0) {
+        console.log(`Found ${result.linkedinPosts.length} posts in chrome.storage`);
         
-        // Clear chrome.storage after successful migration
-        // chrome.storage.local.remove(['savedPosts']);
+        // Add to extension's IndexedDB
+        const dbResult = await postsDB.addPosts(result.linkedinPosts);
+        console.log('Synced to IndexedDB:', dbResult);
+        
+        if (result.lastExtraction) {
+          await postsDB.setMetadata('lastExtraction', result.lastExtraction);
+        }
       }
-    }
+      resolve();
+    });
   });
 }
 
-// Fallback to chrome.storage if IndexedDB is not available
+// Fallback to chrome.storage if IndexedDB fails
 function fallbackToChromeStorage() {
-  chrome.storage.local.get(['savedPosts', 'lastExtraction'], (result) => {
-    extractedPosts = result.savedPosts || [];
+  chrome.storage.local.get(['linkedinPosts', 'lastExtraction'], (result) => {
+    extractedPosts = result.linkedinPosts || [];
     updateStats();
     
     if (result.lastExtraction) {
@@ -107,6 +115,26 @@ function updateStats() {
   document.getElementById('postCount').textContent = extractedPosts.length;
 }
 
+// Refresh stats from chrome.storage and IndexedDB
+async function refreshStats() {
+  try {
+    await syncFromChromeStorage();
+    extractedPosts = await postsDB.getAllPosts();
+    const stats = await postsDB.getStats();
+    
+    document.getElementById('postCount').textContent = stats.totalPosts;
+    
+    if (stats.lastExtraction) {
+      document.getElementById('lastExtraction').textContent = 
+        new Date(stats.lastExtraction).toLocaleString();
+    }
+    
+    console.log(`Stats refreshed: ${stats.totalPosts} posts`);
+  } catch (error) {
+    console.error('Error refreshing stats:', error);
+  }
+}
+
 async function extractPosts() {
   showStatus('Extracting posts from page...', 'info');
   showProgress(true);
@@ -116,32 +144,26 @@ async function extractPosts() {
     
     const results = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      func: extractPostsFromPage
+      func: extractAndSavePosts
     });
     
     showProgress(false);
     
     if (results && results[0] && results[0].result) {
-      const newPosts = results[0].result;
-      console.log('Extracted posts:', newPosts);
+      const result = results[0].result;
+      console.log('Extraction result:', result);
       
-      // Add posts to IndexedDB (handles deduplication internally)
-      const dbResult = await postsDB.addPosts(newPosts);
+      // Sync and refresh stats
+      await refreshStats();
       
-      // Reload posts from DB
-      extractedPosts = await postsDB.getAllPosts();
-      
-      updateStats();
-      document.getElementById('lastExtraction').textContent = new Date().toLocaleString();
-      
-      showStatus(`✅ Extracted ${dbResult.addedCount} new posts! (${dbResult.duplicateCount} duplicates skipped) Total: ${dbResult.total}`, 'success');
+      showStatus(`✅ Extracted ${result.newCount} new posts! (${result.duplicateCount} duplicates) Total: ${extractedPosts.length}`, 'success');
     } else {
       showStatus('❌ No posts found. Make sure you\'re on the saved posts page.', 'error');
     }
   } catch (error) {
     showProgress(false);
     console.error('Extraction error:', error);
-    showStatus('❌ Error extracting posts: ' + error.message, 'error');
+    showStatus('❌ Error: ' + error.message, 'error');
   }
 }
 
@@ -152,12 +174,19 @@ async function autoScrollAndExtract() {
   }
   
   isExtracting = true;
-  showStatus('Auto-scrolling and extracting all posts...', 'info');
+  showStatus('Auto-scrolling and extracting...', 'info');
   showProgress(true);
   
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     
+    // Inject floating controls first
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: injectFloatingControls
+    });
+    
+    // Run auto-scroll extraction
     const results = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: autoScrollAndExtractAll
@@ -166,93 +195,45 @@ async function autoScrollAndExtract() {
     isExtracting = false;
     showProgress(false);
     
+    // Sync and refresh stats
+    await refreshStats();
+    
     if (results && results[0] && results[0].result) {
-      const newPosts = results[0].result;
-      console.log('Extracted posts after scrolling:', newPosts);
-      
-      // Add posts to IndexedDB (handles deduplication internally)
-      const dbResult = await postsDB.addPosts(newPosts);
-      
-      // Reload posts from DB
-      extractedPosts = await postsDB.getAllPosts();
-      
-      updateStats();
-      document.getElementById('lastExtraction').textContent = new Date().toLocaleString();
-      
-      showStatus(`✅ Completed! Extracted ${dbResult.addedCount} new posts. (${dbResult.duplicateCount} duplicates skipped) Total: ${dbResult.total}`, 'success');
+      const result = results[0].result;
+      showStatus(`✅ Done! ${result.newCount} new posts. Total: ${extractedPosts.length}`, 'success');
+    } else {
+      showStatus(`✅ Done! Total: ${extractedPosts.length} posts`, 'success');
     }
   } catch (error) {
     isExtracting = false;
     showProgress(false);
+    await refreshStats();
     console.error('Auto-scroll error:', error);
-    showStatus('❌ Error during auto-scroll: ' + error.message, 'error');
+    showStatus('❌ Error: ' + error.message, 'error');
   }
 }
 
 // =====================================================
-// URL EXTRACTION FUNCTIONS (from v2.2.0)
-// =====================================================
-
-function extractUrlsFromText(text) {
-  if (!text || typeof text !== 'string') return [];
-  
-  const urlPattern = /(?:https?:\/\/|www\.)[^\s<>"')\]]+/gi;
-  const matches = text.match(urlPattern) || [];
-  
-  const cleanedUrls = matches.map(url => {
-    return url.replace(/[.,;:!?)}\]]+$/, '');
-  });
-  
-  return [...new Set(cleanedUrls)];
-}
-
-function enrichPostsWithUrls(posts) {
-  return posts.map(post => {
-    const extractedUrls = extractUrlsFromText(post.postText);
-    return {
-      ...post,
-      extractedUrls: extractedUrls
-    };
-  });
-}
-
-// =====================================================
-<<<<<<< HEAD
-=======
 // URL EXTRACTION FUNCTIONS
 // =====================================================
 
-// Function to extract URLs from postText
 function extractUrlsFromText(text) {
   if (!text || typeof text !== 'string') return [];
-  
-  // Regex pattern to match URLs (including lnkd.in short links)
   const urlPattern = /(?:https?:\/\/|www\.)[^\s<>"')\]]+/gi;
-  
   const matches = text.match(urlPattern) || [];
-  
-  // Clean up URLs (remove trailing punctuation)
-  const cleanedUrls = matches.map(url => {
-    return url.replace(/[.,;:!?)}\]]+$/, '');
-  });
-  
-  // Remove duplicates
-  return [...new Set(cleanedUrls)];
+  return [...new Set(matches.map(url => url.replace(/[.,;:!?)}\]]+$/, '')))];
 }
 
-// Function to add extracted URLs to posts
 function enrichPostsWithUrls(posts) {
-  return posts.map(post => {
-    const extractedUrls = extractUrlsFromText(post.postText);
-    return {
-      ...post,
-      extractedUrls: extractedUrls
-    };
-  });
+  return posts.map(post => ({
+    ...post,
+    extractedUrls: extractUrlsFromText(post.postText)
+  }));
 }
 
 // =====================================================
->>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
+// EXPORT FUNCTIONS
+// =====================================================
 
 function exportData(format) {
   if (extractedPosts.length === 0) {
@@ -265,10 +246,6 @@ function exportData(format) {
 
   switch(format) {
     case 'json':
-<<<<<<< HEAD
-=======
-      // Enrich posts with extracted URLs before JSON export
->>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
       const enrichedPostsJson = enrichPostsWithUrls(extractedPosts);
       content = JSON.stringify(enrichedPostsJson, null, 2);
       mimeType = 'application/json';
@@ -300,10 +277,6 @@ function exportData(format) {
 }
 
 function convertToCSV(posts) {
-<<<<<<< HEAD
-=======
-  // Enrich posts with extracted URLs
->>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
   const enrichedPosts = enrichPostsWithUrls(posts);
   
   const headers = ['Author', 'Author Title', 'Author URL', 'Post Text', 'Post URL', 'Timestamp', 'Likes', 'Comments', 'Reposts', 'Hashtags', 'Image URLs', 'Extracted URLs', 'Extracted Date'];
@@ -323,15 +296,9 @@ function convertToCSV(posts) {
     escape(post.likes),
     escape(post.comments),
     escape(post.reposts),
-<<<<<<< HEAD
     escape(post.hashtags ? post.hashtags.join(', ') : ''),
     escape(post.imageUrls ? post.imageUrls.join(', ') : ''),
     escape(post.extractedUrls ? post.extractedUrls.join(', ') : ''),
-=======
-    escape(post.hashtags.join(', ')),
-    escape(post.imageUrls.join(', ')),
-    escape(post.extractedUrls.join(', ')),
->>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
     escape(new Date(post.extractedAt).toLocaleString())
   ].join(','));
 
@@ -339,10 +306,6 @@ function convertToCSV(posts) {
 }
 
 function convertToMarkdown(posts) {
-<<<<<<< HEAD
-=======
-  // Enrich posts with extracted URLs
->>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
   const enrichedPosts = enrichPostsWithUrls(posts);
   
   let md = `# LinkedIn Saved Posts Export\n\n`;
@@ -364,10 +327,6 @@ function convertToMarkdown(posts) {
       md += `**Hashtags:** ${post.hashtags.join(' ')}\n\n`;
     }
     
-<<<<<<< HEAD
-=======
-    // Add extracted URLs section
->>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
     if (post.extractedUrls && post.extractedUrls.length > 0) {
       md += `**Extracted URLs:**\n`;
       post.extractedUrls.forEach(url => {
@@ -403,7 +362,7 @@ async function clearData() {
   if (confirm(`Are you sure you want to clear all ${count} saved posts?`)) {
     try {
       await postsDB.clearAllPosts();
-      chrome.storage.local.set({ savedPosts: [], lastExtraction: null });
+      chrome.storage.local.set({ linkedinPosts: [], lastExtraction: null });
       
       extractedPosts = [];
       updateStats();
@@ -417,420 +376,471 @@ async function clearData() {
 }
 
 // =====================================================
-// FUNCTIONS TO INJECT INTO PAGE (from v2.2.0)
+// FLOATING CONTROLS - INJECTED INTO LINKEDIN PAGE
 // =====================================================
 
-function extractPostsFromPage() {
-  const posts = [];
+function injectFloatingControls() {
+  const existing = document.getElementById('linkedin-scroll-controls');
+  if (existing) existing.remove();
   
-<<<<<<< HEAD
-=======
-  // For LinkedIn Saved Posts page, find the list items containing saved posts
->>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
-  const postSelectors = [
-    'li.reusable-search__result-container',
-    '.entity-result',
-    '.entity-result__content-container',
-    '[data-update-id]',
-    'ul[role="list"] > li',
-    '.feed-shared-update-v2',
-    '.occludable-update',
-    'div[data-id^="urn:li:activity"]',
-    '.reusable-search__result-container'
-  ];
-  
-  let postElements = [];
-  for (const selector of postSelectors) {
-    postElements = document.querySelectorAll(selector);
-    if (postElements.length > 0) {
-      console.log(`Found ${postElements.length} posts using selector: ${selector}`);
-      break;
-    }
-  }
-  
-  console.log(`Total post elements found: ${postElements.length}`);
-  
-  postElements.forEach((postElement, index) => {
-    try {
-      // Try to expand "See more" buttons before extraction
-      const seeMoreButtons = postElement.querySelectorAll('button');
-      seeMoreButtons.forEach(btn => {
-        const btnText = btn.textContent.toLowerCase();
-        if (btnText.includes('see more') || btnText.includes('…more') || btnText.includes('show more')) {
-          try {
-            btn.click();
-          } catch (e) {}
-        }
-      });
-
-      const data = {
-        extractedAt: new Date().toISOString(),
-        author: '',
-        authorTitle: '',
-        authorUrl: '',
-        postText: '',
-        postUrl: '',
-        timestamp: '',
-        likes: '',
-        comments: '',
-        reposts: '',
-        imageUrls: [],
-        hashtags: []
-      };
-
-      const isSavedPostsPage = postElement.classList.contains('entity-result__content-container') ||
-                               postElement.classList.contains('entity-result') ||
-                               postElement.classList.contains('reusable-search__result-container') ||
-                               postElement.querySelector('.entity-result__content-container');
-      
-      const hasUpdateId = postElement.hasAttribute('data-update-id');
-      const isListItem = postElement.tagName === 'LI';
-      
-      if (isSavedPostsPage) {
-<<<<<<< HEAD
-        // Extract author from entity-result__content-actor (v2.2.0 feature)
-        const contentActorElement = postElement.querySelector('.entity-result__content-actor');
-        if (contentActorElement) {
-          const actorText = contentActorElement.textContent.trim();
-          console.log(`Found content actor text: ${actorText}`);
-          
-          if (actorText) {
-=======
-        // ============================================================
-        // NEW: Extract author from entity-result__content-actor
-        // Target: entity-result__content-actor pt0 t-12 t-black--light
-        // ============================================================
-        const contentActorElement = postElement.querySelector('.entity-result__content-actor');
-        if (contentActorElement) {
-          // The content actor contains the original post author info
-          // Usually formatted like "Author Name • Title/Description"
-          const actorText = contentActorElement.textContent.trim();
-          console.log(`Found content actor text: ${actorText}`);
-          
-          // Parse the actor text - typically "Name • Title" or just text
-          if (actorText) {
-            // Split by bullet point or other separators
->>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
-            const parts = actorText.split(/[•·|]/);
-            if (parts.length >= 1) {
-              data.author = parts[0].trim();
-            }
-            if (parts.length >= 2) {
-              data.authorTitle = parts.slice(1).join(' ').trim();
-            }
-          }
-          
-<<<<<<< HEAD
-=======
-          // Try to find author URL within the content actor
->>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
-          const actorLink = contentActorElement.querySelector('a[href*="/in/"], a[href*="/company/"]');
-          if (actorLink) {
-            data.authorUrl = actorLink.href;
-          }
-        }
-        
-<<<<<<< HEAD
-        // Fallback author extraction
-=======
-        // Fallback: Extract author name from the title link if content-actor didn't work
->>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
-        if (!data.author) {
-          const titleTextContainer = postElement.querySelector('.entity-result__title-text');
-          if (titleTextContainer) {
-            const authorLink = titleTextContainer.querySelector('a');
-            if (authorLink) {
-              data.authorUrl = authorLink.href;
-<<<<<<< HEAD
-=======
-              // Get the visible author name from aria-hidden span (avoids "View profile" text)
->>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
-              const authorNameSpan = authorLink.querySelector('span[aria-hidden="true"]');
-              if (authorNameSpan) {
-                data.author = authorNameSpan.textContent.trim();
-              } else {
-<<<<<<< HEAD
-=======
-                // Fallback: get first text node or span
->>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
-                const firstSpan = authorLink.querySelector('span');
-                if (firstSpan) {
-                  data.author = firstSpan.textContent.trim();
-                }
-              }
-            }
-          }
-        }
-        
-        if (!data.author) {
-          const authorLink = postElement.querySelector('a.app-aware-link[href*="/in/"]') ||
-                            postElement.querySelector('a[href*="/company/"]');
-          if (authorLink) {
-            data.authorUrl = authorLink.href;
-            const visibleName = authorLink.querySelector('span[aria-hidden="true"]');
-            data.author = visibleName ? visibleName.textContent.trim() : '';
-          }
-        }
-
-<<<<<<< HEAD
-=======
-        // Extract author title/subtitle if not already extracted from content-actor
->>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
-        if (!data.authorTitle) {
-          const subtitleEl = postElement.querySelector('.entity-result__primary-subtitle');
-          if (subtitleEl) {
-            data.authorTitle = subtitleEl.textContent.trim();
-          }
-        }
-
-<<<<<<< HEAD
-        // Extract post text
-=======
-        // Extract post text from entity-result__content-summary
->>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
-        const contentSummary = postElement.querySelector('.entity-result__content-summary');
-        if (contentSummary) {
-          const textParagraph = contentSummary.querySelector('p');
-          if (textParagraph) {
-            data.postText = textParagraph.textContent.trim();
-          } else {
-            data.postText = contentSummary.textContent.trim();
-          }
-        }
-        
-        if (!data.postText) {
-          const altTextSelectors = [
-            '.entity-result__summary',
-            '.entity-result__content p',
-            '[dir="ltr"]'
-          ];
-          for (const sel of altTextSelectors) {
-            const el = postElement.querySelector(sel);
-            if (el && el.textContent.trim()) {
-              data.postText = el.textContent.trim();
-              break;
-            }
-          }
-        }
-
-<<<<<<< HEAD
-        // Extract post URL
-=======
-        // Extract post URL from saved posts
->>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
-        const postLinkSelectors = [
-          'a[href*="/feed/update/"]',
-          'a[href*="/posts/"]',
-          '.entity-result__content a[href*="linkedin.com"]'
-        ];
-        
-        for (const sel of postLinkSelectors) {
-          const postLink = postElement.querySelector(sel);
-          if (postLink && postLink.href) {
-            data.postUrl = postLink.href.split('?')[0];
-            break;
-          }
-        }
-
-        const timeEl = postElement.querySelector('time');
-        if (timeEl) {
-          data.timestamp = timeEl.getAttribute('datetime') || timeEl.textContent.trim();
-        }
-        
-      } else if (hasUpdateId || isListItem) {
-        // Feed posts extraction
-        const authorLink = postElement.querySelector('a.app-aware-link[href*="/in/"]') ||
-                          postElement.querySelector('a[href*="/company/"]') ||
-                          postElement.querySelector('.feed-shared-actor__container-link') ||
-                          postElement.querySelector('.update-components-actor__container a');
-        if (authorLink) {
-          data.authorUrl = authorLink.href;
-          const authorNameEl = authorLink.querySelector('.feed-shared-actor__name') ||
-                              authorLink.querySelector('.update-components-actor__name') ||
-                              postElement.querySelector('.feed-shared-actor__name') ||
-                              postElement.querySelector('.update-components-actor__name') ||
-                              authorLink.querySelector('span[aria-hidden="true"]');
-          if (authorNameEl) {
-            data.author = authorNameEl.textContent.trim();
-          } else {
-            data.author = authorLink.textContent.trim();
-          }
-        }
-
-        const authorTitle = postElement.querySelector('.feed-shared-actor__description') ||
-                           postElement.querySelector('.update-components-actor__description');
-        if (authorTitle) data.authorTitle = authorTitle.textContent.trim();
-
-        const timeElement = postElement.querySelector('time') ||
-                           postElement.querySelector('.feed-shared-actor__sub-description time');
-        if (timeElement) data.timestamp = timeElement.getAttribute('datetime') || timeElement.textContent.trim();
-
-        const textSelectors = [
-          '[data-update-id] [class*="update-components-text"]',
-          '.update-components-text',
-          '.feed-shared-inline-show-more-text',
-          '.feed-shared-text',
-          '.break-words',
-          '[dir="ltr"]'
-        ];
-        
-        let postTextElement = null;
-        for (const selector of textSelectors) {
-          postTextElement = postElement.querySelector(selector);
-          if (postTextElement && postTextElement.textContent.trim()) break;
-        }
-        
-        if (postTextElement) {
-          const visibleSpan = postTextElement.querySelector('span[dir="ltr"]');
-          data.postText = (visibleSpan || postTextElement).textContent.trim();
-        }
-
-        const images = postElement.querySelectorAll('img.feed-shared-image__image, img[alt]');
-        images.forEach(img => {
-          if (img.src && !img.src.includes('static') && !img.src.includes('ghost')) {
-            data.imageUrls.push(img.src);
-          }
-        });
-
-        const socialCountsElement = postElement.querySelector('.social-details-social-counts');
-        if (socialCountsElement) {
-          const likesElement = socialCountsElement.querySelector('.social-details-social-counts__reactions-count');
-          if (likesElement) data.likes = likesElement.textContent.trim();
-
-          const commentsElement = socialCountsElement.querySelector('.social-details-social-counts__item--comments');
-          if (commentsElement) data.comments = commentsElement.textContent.trim();
-
-          const repostsElement = socialCountsElement.querySelector('.social-details-social-counts__item--reposts');
-          if (repostsElement) data.reposts = repostsElement.textContent.trim();
-        }
-
-        const postLink = postElement.querySelector('a[href*="/posts/"]') || 
-                        postElement.querySelector('a[href*="/activity-"]') ||
-                        postElement.querySelector('a[href*="/feed/update/"]');
-        if (postLink) {
-          data.postUrl = postLink.href ? postLink.href.split('?')[0] : '';
-        }
-      } else {
-        // Original feed post extraction
-        const authorLink = postElement.querySelector('.feed-shared-actor__container-link') ||
-                          postElement.querySelector('a.app-aware-link[href*="/in/"]');
-        if (authorLink) data.authorUrl = authorLink.href;
-
-        const authorName = postElement.querySelector('.feed-shared-actor__name') ||
-                          postElement.querySelector('.update-components-actor__name');
-        if (authorName) data.author = authorName.textContent.trim();
-
-        const authorTitle = postElement.querySelector('.feed-shared-actor__description') ||
-                           postElement.querySelector('.update-components-actor__description');
-        if (authorTitle) data.authorTitle = authorTitle.textContent.trim();
-
-        const timeElement = postElement.querySelector('.feed-shared-actor__sub-description time') ||
-                           postElement.querySelector('time');
-        if (timeElement) data.timestamp = timeElement.getAttribute('datetime') || timeElement.textContent.trim();
-
-        const textSelectors = [
-          '.feed-shared-inline-show-more-text',
-          '.feed-shared-text',
-          '.break-words',
-          '.update-components-text',
-          '[dir="ltr"]'
-        ];
-        
-        let postTextElement = null;
-        for (const selector of textSelectors) {
-          postTextElement = postElement.querySelector(selector);
-          if (postTextElement && postTextElement.textContent.trim()) break;
-        }
-        
-        if (postTextElement) {
-          const visibleSpan = postTextElement.querySelector('span[dir="ltr"]');
-          data.postText = (visibleSpan || postTextElement).textContent.trim();
-        }
-
-        const images = postElement.querySelectorAll('img.feed-shared-image__image, img[alt]');
-        images.forEach(img => {
-          if (img.src && !img.src.includes('static') && !img.src.includes('ghost')) {
-            data.imageUrls.push(img.src);
-          }
-        });
-
-        const socialCountsElement = postElement.querySelector('.social-details-social-counts');
-        if (socialCountsElement) {
-          const likesElement = socialCountsElement.querySelector('.social-details-social-counts__reactions-count');
-          if (likesElement) data.likes = likesElement.textContent.trim();
-
-          const commentsElement = socialCountsElement.querySelector('.social-details-social-counts__item--comments');
-          if (commentsElement) data.comments = commentsElement.textContent.trim();
-
-          const repostsElement = socialCountsElement.querySelector('.social-details-social-counts__item--reposts');
-          if (repostsElement) data.reposts = repostsElement.textContent.trim();
-        }
-
-        const postLink = postElement.querySelector('a[href*="/posts/"]') || 
-                        postElement.querySelector('a[href*="/activity-"]') ||
-                        postElement.querySelector('[data-urn]');
-        if (postLink) {
-          data.postUrl = postLink.href ? postLink.href.split('?')[0] : '';
-        }
+  const controls = document.createElement('div');
+  controls.id = 'linkedin-scroll-controls';
+  controls.innerHTML = `
+    <style>
+      #linkedin-scroll-controls {
+        position: fixed;
+        bottom: 20px;
+        right: 20px;
+        z-index: 999999;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
       }
-
-      // Extract hashtags
-      const hashtagElements = postElement.querySelectorAll('a[href*="/feed/hashtag/"]');
-      hashtagElements.forEach(tag => {
-        const hashtag = tag.textContent.trim();
-        if (hashtag && !data.hashtags.includes(hashtag)) {
-          data.hashtags.push(hashtag);
-        }
-      });
-
-      // Clean up author name
-      if (data.author) {
-        data.author = data.author
-          .replace(/Status is (offline|online|reachable|busy)/gi, '')
-          .replace(/View.*profile/gi, '')
-          .replace(/\s+/g, ' ')
-          .trim();
+      .scroll-controls-container {
+        background: white;
+        border-radius: 12px;
+        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2);
+        padding: 15px;
+        min-width: 220px;
       }
-
-      if (data.author || data.postText) {
-        console.log(`Post ${index + 1} extracted:`, data.author, data.postText.substring(0, 50));
-        posts.push(data);
+      .scroll-status {
+        background: #e3f2fd;
+        color: #1976d2;
+        padding: 10px;
+        border-radius: 8px;
+        margin-bottom: 12px;
+        font-size: 13px;
+        text-align: center;
+        font-weight: 500;
       }
-    } catch (error) {
-      console.error('Error extracting post:', error);
+      .scroll-stats {
+        display: flex;
+        justify-content: space-between;
+        margin-bottom: 12px;
+        padding: 8px;
+        background: #f5f5f5;
+        border-radius: 6px;
+      }
+      .scroll-stat { text-align: center; }
+      .scroll-stat-value { font-size: 18px; font-weight: 700; color: #0077b5; }
+      .scroll-stat-label { color: #666; font-size: 10px; }
+      .scroll-buttons { display: flex; gap: 8px; }
+      .scroll-btn {
+        flex: 1; padding: 10px; border: none; border-radius: 6px;
+        font-size: 12px; font-weight: 600; cursor: pointer; transition: all 0.2s;
+      }
+      .scroll-btn:hover { transform: translateY(-1px); box-shadow: 0 2px 8px rgba(0,0,0,0.15); }
+      .scroll-btn.pause { background: #ff9800; color: white; }
+      .scroll-btn.resume { background: #4caf50; color: white; }
+      .scroll-btn.stop { background: #f44336; color: white; }
+      .scroll-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+      .scroll-progress { height: 4px; background: #e0e0e0; border-radius: 2px; margin-top: 12px; overflow: hidden; }
+      .scroll-progress-bar { height: 100%; background: linear-gradient(90deg, #0077b5, #00a0dc); width: 0%; transition: width 0.3s; }
+    </style>
+    <div class="scroll-controls-container">
+      <div class="scroll-status" id="scrollStatus">🔄 Initializing...</div>
+      <div class="scroll-stats">
+        <div class="scroll-stat">
+          <div class="scroll-stat-value" id="scrollPostCount">0</div>
+          <div class="scroll-stat-label">Posts Found</div>
+        </div>
+        <div class="scroll-stat">
+          <div class="scroll-stat-value" id="scrollNewCount">0</div>
+          <div class="scroll-stat-label">New This Scroll</div>
+        </div>
+        <div class="scroll-stat">
+          <div class="scroll-stat-value" id="scrollAttempts">0</div>
+          <div class="scroll-stat-label">Scrolls</div>
+        </div>
+      </div>
+      <div class="scroll-buttons">
+        <button class="scroll-btn pause" id="scrollPauseBtn">⏸️ Pause</button>
+        <button class="scroll-btn stop" id="scrollStopBtn">⏹️ Stop</button>
+      </div>
+      <div class="scroll-progress">
+        <div class="scroll-progress-bar" id="scrollProgressBar"></div>
+      </div>
+    </div>
+  `;
+  
+  document.body.appendChild(controls);
+  
+  window.linkedInScrollState = { isPaused: false, shouldStop: false };
+  
+  document.getElementById('scrollPauseBtn').addEventListener('click', function() {
+    const state = window.linkedInScrollState;
+    state.isPaused = !state.isPaused;
+    
+    if (state.isPaused) {
+      this.textContent = '▶️ Resume';
+      this.classList.replace('pause', 'resume');
+      document.getElementById('scrollStatus').textContent = '⏸️ Paused';
+      document.getElementById('scrollStatus').style.background = '#fff3e0';
+      document.getElementById('scrollStatus').style.color = '#f57c00';
+    } else {
+      this.textContent = '⏸️ Pause';
+      this.classList.replace('resume', 'pause');
+      document.getElementById('scrollStatus').textContent = '🔄 Resuming...';
+      document.getElementById('scrollStatus').style.background = '#e3f2fd';
+      document.getElementById('scrollStatus').style.color = '#1976d2';
     }
   });
   
-  console.log(`Total posts extracted: ${posts.length}`);
-  return posts;
+  document.getElementById('scrollStopBtn').addEventListener('click', function() {
+    window.linkedInScrollState.shouldStop = true;
+    document.getElementById('scrollStatus').textContent = '⏹️ Stopping...';
+    document.getElementById('scrollStatus').style.background = '#ffebee';
+    document.getElementById('scrollStatus').style.color = '#c62828';
+    document.getElementById('scrollPauseBtn').disabled = true;
+    this.disabled = true;
+  });
 }
 
+// =====================================================
+// EXTRACT AND SAVE TO CHROME.STORAGE (SINGLE EXTRACT)
+// =====================================================
+
+function extractAndSavePosts() {
+  return new Promise((resolve) => {
+    // Get existing posts from chrome.storage
+    chrome.storage.local.get(['linkedinPosts'], (result) => {
+      const existingPosts = result.linkedinPosts || [];
+      const existingKeys = new Set(existingPosts.map(p => 
+        `${p.postUrl || ''}|${p.author || ''}|${(p.postText || '').substring(0, 100)}`
+      ));
+      
+      // Extract posts from page
+      const posts = [];
+      const postSelectors = [
+        'li.reusable-search__result-container', 
+        '.entity-result', 
+        'ul[role="list"] > li'
+      ];
+      
+      let postElements = [];
+      for (const selector of postSelectors) {
+        postElements = document.querySelectorAll(selector);
+        if (postElements.length > 0) {
+          console.log(`Found ${postElements.length} posts using: ${selector}`);
+          break;
+        }
+      }
+      
+      postElements.forEach((postElement) => {
+        try {
+          const data = {
+            extractedAt: new Date().toISOString(),
+            author: '', authorTitle: '', authorUrl: '', postText: '', postUrl: '',
+            timestamp: '', likes: '', comments: '', reposts: '', hashtags: [], imageUrls: []
+          };
+
+          // Extract author from entity-result__content-actor
+          const contentActorElement = postElement.querySelector('.entity-result__content-actor');
+          if (contentActorElement) {
+            const actorText = contentActorElement.textContent.trim();
+            if (actorText) {
+              const parts = actorText.split(/[•·|]/);
+              if (parts.length >= 1) data.author = parts[0].trim();
+              if (parts.length >= 2) data.authorTitle = parts.slice(1).join(' ').trim();
+            }
+            const actorLink = contentActorElement.querySelector('a[href*="/in/"], a[href*="/company/"]');
+            if (actorLink) data.authorUrl = actorLink.href;
+          }
+          
+          // Fallback author extraction
+          if (!data.author) {
+            const titleTextContainer = postElement.querySelector('.entity-result__title-text');
+            if (titleTextContainer) {
+              const authorLink = titleTextContainer.querySelector('a');
+              if (authorLink) {
+                data.authorUrl = authorLink.href;
+                const authorNameSpan = authorLink.querySelector('span[aria-hidden="true"]');
+                if (authorNameSpan) data.author = authorNameSpan.textContent.trim();
+              }
+            }
+          }
+
+          // Extract author title
+          if (!data.authorTitle) {
+            const subtitleEl = postElement.querySelector('.entity-result__primary-subtitle');
+            if (subtitleEl) data.authorTitle = subtitleEl.textContent.trim();
+          }
+
+          // Extract post text
+          const contentSummary = postElement.querySelector('.entity-result__content-summary');
+          if (contentSummary) {
+            const textParagraph = contentSummary.querySelector('p');
+            data.postText = textParagraph ? textParagraph.textContent.trim() : contentSummary.textContent.trim();
+          }
+
+          // Extract post URL
+          const postLink = postElement.querySelector('a[href*="/feed/update/"]') || 
+                          postElement.querySelector('a[href*="/posts/"]');
+          if (postLink) data.postUrl = postLink.href.split('?')[0];
+
+          // Extract hashtags
+          const hashtagElements = postElement.querySelectorAll('a[href*="/feed/hashtag/"]');
+          hashtagElements.forEach(tag => {
+            const hashtag = tag.textContent.trim();
+            if (hashtag && !data.hashtags.includes(hashtag)) data.hashtags.push(hashtag);
+          });
+
+          // Clean author name
+          if (data.author) {
+            data.author = data.author
+              .replace(/Status is (offline|online|reachable|busy)/gi, '')
+              .replace(/View.*profile/gi, '')
+              .replace(/\s+/g, ' ')
+              .trim();
+          }
+
+          if (data.author || data.postText) {
+            posts.push(data);
+          }
+        } catch (error) {
+          console.error('Error extracting post:', error);
+        }
+      });
+      
+      // Filter duplicates
+      const newPosts = posts.filter(post => {
+        const key = `${post.postUrl || ''}|${post.author || ''}|${(post.postText || '').substring(0, 100)}`;
+        return !existingKeys.has(key);
+      });
+      
+      // Merge and save to chrome.storage
+      const allPosts = [...existingPosts, ...newPosts];
+      
+      chrome.storage.local.set({ 
+        linkedinPosts: allPosts,
+        lastExtraction: new Date().toISOString()
+      }, () => {
+        console.log(`Saved ${allPosts.length} posts (${newPosts.length} new)`);
+        resolve({
+          newCount: newPosts.length,
+          duplicateCount: posts.length - newPosts.length,
+          total: allPosts.length
+        });
+      });
+    });
+  });
+}
+
+// =====================================================
+// AUTO-SCROLL AND SAVE TO CHROME.STORAGE
+// =====================================================
+
 async function autoScrollAndExtractAll() {
-  const allPosts = [];
-  let lastHeight = 0;
-  let noChangeCount = 0;
+  // Load existing posts from chrome.storage
+  const existingPosts = await new Promise((resolve) => {
+    chrome.storage.local.get(['linkedinPosts'], (result) => {
+      resolve(result.linkedinPosts || []);
+    });
+  });
   
-  for (let i = 0; i < 30; i++) {
-    const posts = extractPostsFromPage();
-    posts.forEach(post => {
-      if (!allPosts.some(p => p.postUrl === post.postUrl || 
-          (p.author === post.author && p.postText === post.postText))) {
-        allPosts.push(post);
+  const seenKeys = new Set(existingPosts.map(p => 
+    `${p.postUrl || ''}|${p.author || ''}|${(p.postText || '').substring(0, 100)}`
+  ));
+  const allPosts = [...existingPosts];
+  
+  let totalNew = 0;
+  let scrollAttempts = 0;
+  let noNewCount = 0;
+  let lastHeight = 0;
+  const maxScrolls = 50;
+  const maxNoNew = 5;
+  
+  function updateUI(status, total, newThisScroll, attempts) {
+    const el = id => document.getElementById(id);
+    if (el('scrollStatus')) el('scrollStatus').textContent = status;
+    if (el('scrollPostCount')) el('scrollPostCount').textContent = total;
+    if (el('scrollNewCount')) el('scrollNewCount').textContent = newThisScroll;
+    if (el('scrollAttempts')) el('scrollAttempts').textContent = attempts;
+    if (el('scrollProgressBar')) el('scrollProgressBar').style.width = `${(attempts/maxScrolls)*100}%`;
+  }
+  
+  async function waitWhilePaused() {
+    while (window.linkedInScrollState?.isPaused && !window.linkedInScrollState?.shouldStop) {
+      await new Promise(r => setTimeout(r, 300));
+    }
+  }
+  
+  function saveToChromeStorage() {
+    return new Promise((resolve) => {
+      chrome.storage.local.set({ 
+        linkedinPosts: allPosts,
+        lastExtraction: new Date().toISOString()
+      }, resolve);
+    });
+  }
+  
+  function extractPostFromElement(postElement) {
+    const data = {
+      extractedAt: new Date().toISOString(),
+      author: '', authorTitle: '', authorUrl: '', postText: '', postUrl: '',
+      timestamp: '', likes: '', comments: '', reposts: '', hashtags: [], imageUrls: []
+    };
+
+    // Extract author from entity-result__content-actor
+    const contentActorElement = postElement.querySelector('.entity-result__content-actor');
+    if (contentActorElement) {
+      const actorText = contentActorElement.textContent.trim();
+      if (actorText) {
+        const parts = actorText.split(/[•·|]/);
+        if (parts.length >= 1) data.author = parts[0].trim();
+        if (parts.length >= 2) data.authorTitle = parts.slice(1).join(' ').trim();
+      }
+      const actorLink = contentActorElement.querySelector('a[href*="/in/"], a[href*="/company/"]');
+      if (actorLink) data.authorUrl = actorLink.href;
+    }
+    
+    // Fallback author extraction
+    if (!data.author) {
+      const titleTextContainer = postElement.querySelector('.entity-result__title-text');
+      if (titleTextContainer) {
+        const authorLink = titleTextContainer.querySelector('a');
+        if (authorLink) {
+          data.authorUrl = authorLink.href;
+          const authorNameSpan = authorLink.querySelector('span[aria-hidden="true"]');
+          if (authorNameSpan) data.author = authorNameSpan.textContent.trim();
+        }
+      }
+    }
+
+    // Extract author title
+    if (!data.authorTitle) {
+      const subtitleEl = postElement.querySelector('.entity-result__primary-subtitle');
+      if (subtitleEl) data.authorTitle = subtitleEl.textContent.trim();
+    }
+
+    // Extract post text
+    const contentSummary = postElement.querySelector('.entity-result__content-summary');
+    if (contentSummary) {
+      const textParagraph = contentSummary.querySelector('p');
+      data.postText = textParagraph ? textParagraph.textContent.trim() : contentSummary.textContent.trim();
+    }
+
+    // Extract post URL
+    const postLink = postElement.querySelector('a[href*="/feed/update/"]') || 
+                    postElement.querySelector('a[href*="/posts/"]');
+    if (postLink) data.postUrl = postLink.href.split('?')[0];
+
+    // Extract hashtags
+    const hashtagElements = postElement.querySelectorAll('a[href*="/feed/hashtag/"]');
+    hashtagElements.forEach(tag => {
+      const hashtag = tag.textContent.trim();
+      if (hashtag && !data.hashtags.includes(hashtag)) data.hashtags.push(hashtag);
+    });
+
+    // Clean author name
+    if (data.author) {
+      data.author = data.author
+        .replace(/Status is (offline|online|reachable|busy)/gi, '')
+        .replace(/View.*profile/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    return data;
+  }
+  
+  console.log('Starting auto-scroll extraction...');
+  updateUI('🔄 Starting...', allPosts.length, 0, 0);
+  
+  for (let i = 0; i < maxScrolls; i++) {
+    if (window.linkedInScrollState?.shouldStop) {
+      updateUI(`⏹️ Stopped`, allPosts.length, 0, scrollAttempts);
+      break;
+    }
+    
+    await waitWhilePaused();
+    scrollAttempts++;
+    
+    // Extract posts from current view
+    const postSelectors = ['li.reusable-search__result-container', '.entity-result', 'ul[role="list"] > li'];
+    let postElements = [];
+    for (const sel of postSelectors) {
+      postElements = document.querySelectorAll(sel);
+      if (postElements.length > 0) break;
+    }
+    
+    let newThisRound = 0;
+    
+    postElements.forEach((postElement) => {
+      try {
+        const data = extractPostFromElement(postElement);
+        
+        if (data.author || data.postText) {
+          const key = `${data.postUrl || ''}|${data.author || ''}|${(data.postText || '').substring(0, 100)}`;
+          if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            allPosts.push(data);
+            newThisRound++;
+            totalNew++;
+          }
+        }
+      } catch (error) {
+        console.error('Error:', error);
       }
     });
     
-    window.scrollTo(0, document.body.scrollHeight);
-    await new Promise(resolve => setTimeout(resolve, 2000));
+    // IMPORTANT: Save to chrome.storage after EVERY scroll
+    await saveToChromeStorage();
     
+    console.log(`Scroll ${scrollAttempts}: +${newThisRound} new, total ${allPosts.length}`);
+    updateUI(`🔄 Scrolling (${scrollAttempts}/${maxScrolls})`, allPosts.length, newThisRound, scrollAttempts);
+    
+    if (newThisRound === 0) noNewCount++;
+    else noNewCount = 0;
+    
+    if (noNewCount >= maxNoNew) {
+      updateUI('✅ Complete', allPosts.length, 0, scrollAttempts);
+      break;
+    }
+    
+    // Scroll down
+    window.scrollTo(0, document.body.scrollHeight);
+    const main = document.querySelector('main');
+    if (main) main.scrollTop = main.scrollHeight;
+    
+    // Click load more buttons if available
+    for (const btn of document.querySelectorAll('button')) {
+      const text = btn.textContent.toLowerCase();
+      if ((text.includes('show more') || text.includes('load more')) && !btn.disabled) {
+        btn.click();
+        break;
+      }
+    }
+    
+    await new Promise(r => setTimeout(r, 1500));
+    
+    // Scroll trick if stuck
     const currentHeight = document.body.scrollHeight;
     if (currentHeight === lastHeight) {
-      noChangeCount++;
-      if (noChangeCount >= 3) break;
-    } else {
-      noChangeCount = 0;
+      window.scrollBy(0, -500);
+      await new Promise(r => setTimeout(r, 500));
+      window.scrollTo(0, document.body.scrollHeight);
+      await new Promise(r => setTimeout(r, 1000));
     }
     lastHeight = currentHeight;
   }
   
-  return allPosts;
+  // Final save
+  await saveToChromeStorage();
+  
+  // Update floating UI
+  setTimeout(() => {
+    const ctrl = document.getElementById('linkedin-scroll-controls');
+    if (ctrl) {
+      const status = ctrl.querySelector('.scroll-status');
+      if (status) {
+        status.textContent = `✅ Saved ${totalNew} new posts!`;
+        status.style.background = '#e8f5e9';
+        status.style.color = '#2e7d32';
+      }
+      setTimeout(() => ctrl.remove(), 5000);
+    }
+  }, 500);
+  
+  console.log(`Complete. Total: ${allPosts.length}, New: ${totalNew}`);
+  
+  return { newCount: totalNew, total: allPosts.length };
 }
