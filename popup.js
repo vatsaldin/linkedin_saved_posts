@@ -645,8 +645,7 @@ async function autoScrollAndExtractAll() {
   let scrollAttempts = 0;
   let noNewCount = 0;
   let lastHeight = 0;
-  const maxScrolls = 50;
-  const maxNoNew = 5;
+  const maxNoNew = 5; // Stop after 5 consecutive scrolls with no new posts
   
   function updateUI(status, total, newThisScroll, attempts) {
     const el = id => document.getElementById(id);
@@ -654,7 +653,8 @@ async function autoScrollAndExtractAll() {
     if (el('scrollPostCount')) el('scrollPostCount').textContent = total;
     if (el('scrollNewCount')) el('scrollNewCount').textContent = newThisScroll;
     if (el('scrollAttempts')) el('scrollAttempts').textContent = attempts;
-    if (el('scrollProgressBar')) el('scrollProgressBar').style.width = `${(attempts/maxScrolls)*100}%`;
+    // Progress bar shows activity (pulses while scrolling)
+    if (el('scrollProgressBar')) el('scrollProgressBar').style.width = '100%';
   }
   
   async function waitWhilePaused() {
@@ -745,7 +745,8 @@ async function autoScrollAndExtractAll() {
   console.log('Starting auto-scroll extraction...');
   updateUI('🔄 Starting...', allPosts.length, 0, 0);
   
-  for (let i = 0; i < maxScrolls; i++) {
+  // Keep scrolling until no more new posts are found
+  while (true) {
     if (window.linkedInScrollState?.shouldStop) {
       updateUI(`⏹️ Stopped`, allPosts.length, 0, scrollAttempts);
       break;
@@ -786,7 +787,7 @@ async function autoScrollAndExtractAll() {
     await saveToChromeStorage();
     
     console.log(`Scroll ${scrollAttempts}: +${newThisRound} new, total ${allPosts.length}`);
-    updateUI(`🔄 Scrolling (${scrollAttempts}/${maxScrolls})`, allPosts.length, newThisRound, scrollAttempts);
+    updateUI(`🔄 Scrolling... (${scrollAttempts})`, allPosts.length, newThisRound, scrollAttempts);
     
     if (newThisRound === 0) noNewCount++;
     else noNewCount = 0;
