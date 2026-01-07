@@ -1,4 +1,4 @@
-<<<<<<< HEAD
+
 # LinkedIn Saved Posts Exporter - v2.3.0
 
 ## What's New in v2.3.0
@@ -182,18 +182,7 @@ postsDB.getAllPosts().then(posts => console.log('Cached posts:', posts.length));
 postsDB.getStats().then(stats => console.log('Stats:', stats));
 ```
 
-## Version History
 
-<<<<<<< HEAD
-- **v2.3.0** - Added IndexedDB caching for persistent storage and deduplication
-- **v2.2.0** - Added extraction from `entity-result__content-actor` class for better author details
-- **v2.1.0** - Updated to use recommended LinkedIn selectors
-=======
-- **v2.2.0** - Added extraction from `entity-result__content-actor` class for better author details
-- **v2.1.0** - Updated to use recommended LinkedIn selectors (div.linked-area.flex-1, p.entity-result__content-summary)
->>>>>>> b495f6d8c312066ad3376243905e68dc624ed308
-- **v2.0.0** - Added async/await, better error handling, multiple extraction strategies
-- **v1.0.0** - Initial release
 
 ## Privacy
 
