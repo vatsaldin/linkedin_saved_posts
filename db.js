@@ -1,13 +1,26 @@
 /**
  * IndexedDB Database Manager for LinkedIn Saved Posts Exporter
- * Version: 2.3.0
+ * Version: 2.5.0
  * Provides persistent caching of extracted posts with full CRUD operations
+ * Now includes error/event logging for performance monitoring
  */
 
 const DB_NAME = 'LinkedInPostsDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2; // Bumped for new logs store
 const STORE_NAME = 'posts';
 const META_STORE = 'metadata';
+const LOGS_STORE = 'logs';
+
+// Log types for categorization
+const LOG_TYPES = {
+  ERROR: 'error',
+  CRASH: 'crash',
+  RELOAD: 'reload',
+  EXTRACTION: 'extraction',
+  PERFORMANCE: 'performance',
+  WARNING: 'warning',
+  INFO: 'info'
+};
 
 class PostsDatabase {
   constructor() {
@@ -63,8 +76,312 @@ class PostsDatabase {
           db.createObjectStore(META_STORE, { keyPath: 'key' });
           console.log('Metadata store created');
         }
+
+        // Create logs store for error/event tracking
+        if (!db.objectStoreNames.contains(LOGS_STORE)) {
+          const logsStore = db.createObjectStore(LOGS_STORE, { 
+            keyPath: 'id', 
+            autoIncrement: true 
+          });
+          
+          // Create indexes for filtering logs
+          logsStore.createIndex('type', 'type', { unique: false });
+          logsStore.createIndex('timestamp', 'timestamp', { unique: false });
+          logsStore.createIndex('sessionId', 'sessionId', { unique: false });
+          
+          console.log('Logs store created with indexes');
+        }
       };
     });
+  }
+
+  // =====================================================
+  // LOGGING METHODS
+  // =====================================================
+
+  /**
+   * Add a log entry
+   * @param {string} type - Log type (error, crash, reload, extraction, performance, warning, info)
+   * @param {string} message - Log message
+   * @param {Object} data - Additional data to log
+   * @returns {Promise<number>} - ID of the log entry
+   */
+  async addLog(type, message, data = {}) {
+    await this.init();
+    
+    const logEntry = {
+      type: type,
+      message: message,
+      timestamp: new Date().toISOString(),
+      sessionId: await this._getSessionId(),
+      data: data,
+      userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : 'unknown',
+      url: typeof window !== 'undefined' ? window.location?.href : 'background'
+    };
+
+    return new Promise((resolve, reject) => {
+      const transaction = this.db.transaction([LOGS_STORE], 'readwrite');
+      const store = transaction.objectStore(LOGS_STORE);
+      const request = store.add(logEntry);
+      
+      request.onsuccess = () => {
+        console.log(`[LOG ${type.toUpperCase()}] ${message}`, data);
+        resolve(request.result);
+      };
+      
+      request.onerror = (event) => {
+        console.error('Failed to add log:', event.target.error);
+        reject(event.target.error);
+      };
+    });
+  }
+
+  /**
+   * Log an error
+   */
+  async logError(message, error = null, extraData = {}) {
+    return this.addLog(LOG_TYPES.ERROR, message, {
+      ...extraData,
+      errorMessage: error?.message || null,
+      errorStack: error?.stack || null,
+      errorName: error?.name || null
+    });
+  }
+
+  /**
+   * Log a crash event
+   */
+  async logCrash(message, extraData = {}) {
+    return this.addLog(LOG_TYPES.CRASH, message, {
+      ...extraData,
+      postsAtCrash: extraData.postCount || 0,
+      scrollsAtCrash: extraData.scrollCount || 0
+    });
+  }
+
+  /**
+   * Log a page reload event
+   */
+  async logReload(reason, extraData = {}) {
+    return this.addLog(LOG_TYPES.RELOAD, reason, extraData);
+  }
+
+  /**
+   * Log extraction performance
+   */
+  async logExtraction(action, extraData = {}) {
+    return this.addLog(LOG_TYPES.EXTRACTION, action, extraData);
+  }
+
+  /**
+   * Log performance metrics
+   */
+  async logPerformance(metric, value, extraData = {}) {
+    return this.addLog(LOG_TYPES.PERFORMANCE, metric, {
+      ...extraData,
+      value: value
+    });
+  }
+
+  /**
+   * Log a warning
+   */
+  async logWarning(message, extraData = {}) {
+    return this.addLog(LOG_TYPES.WARNING, message, extraData);
+  }
+
+  /**
+   * Log info
+   */
+  async logInfo(message, extraData = {}) {
+    return this.addLog(LOG_TYPES.INFO, message, extraData);
+  }
+
+  /**
+   * Get all logs
+   * @param {Object} options - Filter options (type, limit, startDate, endDate)
+   * @returns {Promise<Array>}
+   */
+  async getLogs(options = {}) {
+    await this.init();
+    
+    return new Promise((resolve, reject) => {
+      const transaction = this.db.transaction([LOGS_STORE], 'readonly');
+      const store = transaction.objectStore(LOGS_STORE);
+      const request = store.getAll();
+      
+      request.onsuccess = () => {
+        let logs = request.result || [];
+        
+        // Filter by type
+        if (options.type) {
+          logs = logs.filter(log => log.type === options.type);
+        }
+        
+        // Filter by date range
+        if (options.startDate) {
+          logs = logs.filter(log => new Date(log.timestamp) >= new Date(options.startDate));
+        }
+        if (options.endDate) {
+          logs = logs.filter(log => new Date(log.timestamp) <= new Date(options.endDate));
+        }
+        
+        // Filter by session
+        if (options.sessionId) {
+          logs = logs.filter(log => log.sessionId === options.sessionId);
+        }
+        
+        // Sort by timestamp (newest first)
+        logs.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+        
+        // Apply limit
+        if (options.limit) {
+          logs = logs.slice(0, options.limit);
+        }
+        
+        resolve(logs);
+      };
+      
+      request.onerror = (event) => {
+        reject(event.target.error);
+      };
+    });
+  }
+
+  /**
+   * Get log statistics
+   * @returns {Promise<Object>}
+   */
+  async getLogStats() {
+    const logs = await this.getLogs();
+    
+    const stats = {
+      totalLogs: logs.length,
+      byType: {},
+      last24Hours: 0,
+      lastWeek: 0,
+      sessions: new Set(),
+      recentErrors: [],
+      recentCrashes: []
+    };
+    
+    const now = new Date();
+    const oneDayAgo = new Date(now - 24 * 60 * 60 * 1000);
+    const oneWeekAgo = new Date(now - 7 * 24 * 60 * 60 * 1000);
+    
+    logs.forEach(log => {
+      // Count by type
+      stats.byType[log.type] = (stats.byType[log.type] || 0) + 1;
+      
+      // Count recent
+      const logDate = new Date(log.timestamp);
+      if (logDate >= oneDayAgo) stats.last24Hours++;
+      if (logDate >= oneWeekAgo) stats.lastWeek++;
+      
+      // Track sessions
+      if (log.sessionId) stats.sessions.add(log.sessionId);
+      
+      // Collect recent errors and crashes
+      if (log.type === LOG_TYPES.ERROR && stats.recentErrors.length < 5) {
+        stats.recentErrors.push(log);
+      }
+      if (log.type === LOG_TYPES.CRASH && stats.recentCrashes.length < 5) {
+        stats.recentCrashes.push(log);
+      }
+    });
+    
+    stats.uniqueSessions = stats.sessions.size;
+    delete stats.sessions;
+    
+    return stats;
+  }
+
+  /**
+   * Clear old logs (keep last N days)
+   * @param {number} daysToKeep - Number of days of logs to keep
+   * @returns {Promise<number>} - Number of logs deleted
+   */
+  async clearOldLogs(daysToKeep = 30) {
+    await this.init();
+    
+    const cutoffDate = new Date(Date.now() - daysToKeep * 24 * 60 * 60 * 1000);
+    const logs = await this.getLogs();
+    const logsToDelete = logs.filter(log => new Date(log.timestamp) < cutoffDate);
+    
+    let deletedCount = 0;
+    
+    for (const log of logsToDelete) {
+      await new Promise((resolve, reject) => {
+        const transaction = this.db.transaction([LOGS_STORE], 'readwrite');
+        const store = transaction.objectStore(LOGS_STORE);
+        const request = store.delete(log.id);
+        
+        request.onsuccess = () => {
+          deletedCount++;
+          resolve();
+        };
+        request.onerror = () => reject();
+      });
+    }
+    
+    return deletedCount;
+  }
+
+  /**
+   * Clear all logs
+   * @returns {Promise<boolean>}
+   */
+  async clearAllLogs() {
+    await this.init();
+    
+    return new Promise((resolve, reject) => {
+      const transaction = this.db.transaction([LOGS_STORE], 'readwrite');
+      const store = transaction.objectStore(LOGS_STORE);
+      const request = store.clear();
+      
+      request.onsuccess = () => resolve(true);
+      request.onerror = (event) => reject(event.target.error);
+    });
+  }
+
+  /**
+   * Export logs for analysis
+   * @returns {Promise<Object>}
+   */
+  async exportLogs() {
+    const logs = await this.getLogs();
+    const stats = await this.getLogStats();
+    
+    return {
+      exportedAt: new Date().toISOString(),
+      stats: stats,
+      logs: logs
+    };
+  }
+
+  /**
+   * Get or create session ID for this extraction session
+   * @private
+   */
+  async _getSessionId() {
+    let sessionId = await this.getMetadata('currentSessionId');
+    if (!sessionId) {
+      sessionId = `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+      await this.setMetadata('currentSessionId', sessionId);
+    }
+    return sessionId;
+  }
+
+  /**
+   * Start a new session (call when starting extraction)
+   */
+  async startNewSession() {
+    await this.init();
+    const sessionId = `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    await this.setMetadata('currentSessionId', sessionId);
+    // Note: Don't call logInfo here to avoid circular dependency
+    console.log(`[SESSION] New extraction session started: ${sessionId}`);
+    return sessionId;
   }
 
   /**
