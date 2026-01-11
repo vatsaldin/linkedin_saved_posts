@@ -242,38 +242,13 @@ async function autoScrollAndExtract() {
       try {
         await postsDB.logExtraction('Extraction completed', {
           newPosts: result.newCount,
-          totalPosts: result.total,
-          needsReload: result.needsReload
+          totalPosts: result.total
         });
       } catch (logError) {
         console.warn('Logging failed (non-critical):', logError);
       }
       
-      if (result.needsReload) {
-        // Log proactive reload (non-blocking)
-        try {
-          await postsDB.logReload('Proactive memory management reload', {
-            postsSaved: extractedPosts.length
-          });
-        } catch (logError) {
-          console.warn('Logging failed (non-critical):', logError);
-        }
-        
-        // Page needs reload to free memory - will auto-resume
-        showStatus(`🔄 Reloading to free memory... (${extractedPosts.length} saved)`, 'info');
-        
-        // Reload the tab
-        setTimeout(async () => {
-          try {
-            const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-            chrome.tabs.reload(tab.id);
-          } catch (e) {
-            console.error('Reload failed:', e);
-          }
-        }, 1000);
-      } else {
-        showStatus(`✅ Done! ${result.newCount} new posts. Total: ${extractedPosts.length}`, 'success');
-      }
+      showStatus(`✅ Done! ${result.newCount} new posts. Total: ${extractedPosts.length}`, 'success');
     } else {
       showStatus(`✅ Done! Total: ${extractedPosts.length} posts`, 'success');
     }
@@ -799,9 +774,10 @@ async function autoScrollAndExtractAll() {
   let totalNew = 0;
   let scrollAttempts = 0;
   let noNewCount = 0;
+  let sameHeightCount = 0; // Track when page stops growing
   let lastHeight = 0;
-  const maxNoNew = 5; // Stop after 5 consecutive scrolls with no new posts
-  const reloadEvery = 75; // Proactive reload every 75 scrolls to prevent memory buildup
+  const maxNoNew = 15; // Stop after 15 consecutive scrolls with no new posts AND page not growing
+  const maxSameHeight = 20; // Stop after 20 scrolls where page height doesn't change
   
   function updateUI(status, total, newThisScroll, attempts) {
     const el = id => document.getElementById(id);
@@ -891,12 +867,12 @@ async function autoScrollAndExtractAll() {
   }
   
   console.log('Starting auto-scroll extraction...');
+  console.log(`Starting with ${allPosts.length} existing posts`);
   updateUI('🔄 Starting...', allPosts.length, 0, 0);
   
   while (true) {
     if (window.linkedInScrollState?.shouldStop) {
       updateUI(`⏹️ Stopped`, allPosts.length, 0, scrollAttempts);
-      // Clear auto-extract flag when manually stopped
       chrome.storage.local.set({ autoExtractActive: false });
       break;
     }
@@ -904,15 +880,7 @@ async function autoScrollAndExtractAll() {
     await waitWhilePaused();
     scrollAttempts++;
     
-    // PROACTIVE RELOAD: Every N scrolls, reload page to free memory
-    if (scrollAttempts > 0 && scrollAttempts % reloadEvery === 0) {
-      await saveToChromeStorage();
-      updateUI(`🔄 Reloading to free memory...`, allPosts.length, 0, scrollAttempts);
-      
-      // Signal that we need reload (popup will handle it)
-      return { newCount: totalNew, total: allPosts.length, needsReload: true };
-    }
-    
+    // Find post elements using original selectors that work
     const postSelectors = ['li.reusable-search__result-container', '.entity-result', 'ul[role="list"] > li'];
     let postElements = [];
     for (const sel of postSelectors) {
@@ -942,47 +910,85 @@ async function autoScrollAndExtractAll() {
     
     await saveToChromeStorage();
     
-    console.log(`Scroll ${scrollAttempts}: +${newThisRound} new, total ${allPosts.length}`);
+    console.log(`Scroll ${scrollAttempts}: +${newThisRound} new, total ${allPosts.length}, height: ${document.body.scrollHeight}`);
     updateUI(`🔄 Scrolling... (${scrollAttempts})`, allPosts.length, newThisRound, scrollAttempts);
     
-    if (newThisRound === 0) noNewCount++;
-    else noNewCount = 0;
-    
-    if (noNewCount >= maxNoNew) {
-      updateUI('✅ Complete!', allPosts.length, 0, scrollAttempts);
-      // Clear auto-extract flag - we're done!
-      chrome.storage.local.set({ autoExtractActive: false });
-      break;
+    // Track no new posts
+    if (newThisRound === 0) {
+      noNewCount++;
+    } else {
+      noNewCount = 0;
     }
     
+    // SCROLL DOWN - this is the key part
     window.scrollTo(0, document.body.scrollHeight);
+    
+    // Also scroll any container elements
     const main = document.querySelector('main');
     if (main) main.scrollTop = main.scrollHeight;
     
-    for (const btn of document.querySelectorAll('button')) {
+    const scaffoldMain = document.querySelector('.scaffold-layout__main');
+    if (scaffoldMain) scaffoldMain.scrollTop = scaffoldMain.scrollHeight;
+    
+    // Click "Show more" buttons if they exist
+    const buttons = document.querySelectorAll('button');
+    for (const btn of buttons) {
       const text = btn.textContent.toLowerCase();
-      if ((text.includes('show more') || text.includes('load more')) && !btn.disabled) {
+      if ((text.includes('show more') || text.includes('load more')) && !btn.disabled && btn.offsetParent !== null) {
         btn.click();
+        console.log('Clicked load more button');
         break;
       }
     }
     
+    // Wait for content to load
     await new Promise(r => setTimeout(r, 2000));
     
-    // Brief pause every 20 scrolls
-    if (scrollAttempts % 20 === 0) {
-      updateUI(`🔄 Brief pause... (${scrollAttempts})`, allPosts.length, 0, scrollAttempts);
-      await new Promise(r => setTimeout(r, 2000));
-    }
-    
+    // Check if page height changed (indicates new content loaded)
     const currentHeight = document.body.scrollHeight;
     if (currentHeight === lastHeight) {
+      sameHeightCount++;
+      console.log(`Page height unchanged (${sameHeightCount}/${maxSameHeight})`);
+      
+      // Try harder to trigger new content
       window.scrollBy(0, -500);
       await new Promise(r => setTimeout(r, 500));
       window.scrollTo(0, document.body.scrollHeight);
-      await new Promise(r => setTimeout(r, 1000));
+      await new Promise(r => setTimeout(r, 1500));
+      
+      // Check again after the scroll trick
+      const newHeight = document.body.scrollHeight;
+      if (newHeight > currentHeight) {
+        sameHeightCount = 0; // Reset if we got new content
+      }
+    } else {
+      sameHeightCount = 0;
     }
-    lastHeight = currentHeight;
+    lastHeight = document.body.scrollHeight;
+    
+    // STOP CONDITIONS - only stop if BOTH:
+    // 1. Page height hasn't changed for several scrolls (no more content loading)
+    // 2. We haven't found new posts for several scrolls
+    if (sameHeightCount >= maxSameHeight && noNewCount >= maxNoNew) {
+      console.log(`Stopping: Page stopped growing (${sameHeightCount} same heights) and no new posts (${noNewCount})`);
+      updateUI('✅ Complete!', allPosts.length, 0, scrollAttempts);
+      chrome.storage.local.set({ autoExtractActive: false });
+      break;
+    }
+    
+    // Also stop if page height unchanged for a very long time
+    if (sameHeightCount >= maxSameHeight + 10) {
+      console.log(`Stopping: Page completely stopped loading new content`);
+      updateUI('✅ Complete!', allPosts.length, 0, scrollAttempts);
+      chrome.storage.local.set({ autoExtractActive: false });
+      break;
+    }
+    
+    // Brief pause every 20 scrolls to prevent rate limiting
+    if (scrollAttempts % 20 === 0) {
+      updateUI(`🔄 Brief pause... (${scrollAttempts})`, allPosts.length, 0, scrollAttempts);
+      await new Promise(r => setTimeout(r, 3000));
+    }
   }
   
   await saveToChromeStorage();
