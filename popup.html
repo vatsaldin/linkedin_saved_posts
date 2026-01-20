@@ -10,7 +10,7 @@
     }
 
     body {
-      width: 380px;
+      width: 400px;
       min-height: 500px;
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
       background: white;
@@ -133,6 +133,40 @@
       color: white;
     }
 
+    .button-small {
+      padding: 8px 12px;
+      font-size: 12px;
+      width: auto;
+    }
+
+    .progress {
+      width: 100%;
+      height: 4px;
+      background: #e0e0e0;
+      border-radius: 2px;
+      margin-bottom: 15px;
+      overflow: hidden;
+      display: none;
+    }
+
+    .progress.show {
+      display: block;
+    }
+
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #0077b5, #00a0dc);
+      transition: width 0.3s;
+      animation: loading 1.5s ease-in-out infinite;
+    }
+
+    @keyframes loading {
+      0% { width: 0%; }
+      50% { width: 100%; }
+      100% { width: 0%; }
+    }
+
     .stats {
       background: #f8fafc;
       border: 1px solid #e2e8f0;
@@ -181,53 +215,157 @@
       color: #0077b5;
     }
 
+    .stat-value.error {
+      color: #ef4444;
+    }
+
+    .stat-value.warning {
+      color: #f59e0b;
+    }
+
     .divider {
       height: 1px;
       background: #e2e8f0;
       margin: 15px 0;
     }
 
-    .progress {
-      width: 100%;
-      height: 6px;
-      background: #e2e8f0;
-      border-radius: 3px;
-      overflow: hidden;
-      margin-bottom: 15px;
-      display: none;
+    .footer {
+      background: #f8fafc;
+      padding: 12px;
+      text-align: center;
+      font-size: 11px;
+      color: #666;
+      border-top: 1px solid #e2e8f0;
     }
 
-    .progress.show {
+    /* Logs Panel Styles */
+    .logs-panel {
+      display: none;
+      margin-bottom: 15px;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 15px;
+      background: #f8fafc;
+      max-height: 400px;
+      overflow-y: auto;
+    }
+
+    .logs-panel.show {
       display: block;
     }
 
-    .progress-bar {
-      height: 100%;
-      background: linear-gradient(90deg, #0077b5, #00a0dc);
-      width: 0%;
-      transition: width 0.3s;
-      animation: progress-animation 1.5s infinite;
+    .logs-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
     }
 
-    @keyframes progress-animation {
-      0% { background-position: 0% 50%; }
-      50% { background-position: 100% 50%; }
-      100% { background-position: 0% 50%; }
+    .logs-header h4 {
+      font-size: 14px;
+      color: #333;
     }
 
-    .footer {
-      padding: 10px 20px;
-      text-align: center;
+    .logs-actions {
+      display: flex;
+      gap: 8px;
+    }
+
+    .tabs {
+      display: flex;
+      gap: 4px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }
+
+    .tab {
+      padding: 6px 12px;
+      border: none;
+      background: #e2e8f0;
+      border-radius: 4px;
       font-size: 11px;
-      color: #999;
-      border-top: 1px solid #e2e8f0;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    .tab:hover {
+      background: #cbd5e1;
+    }
+
+    .tab.active {
+      background: #0077b5;
+      color: white;
+    }
+
+    #logsList {
+      max-height: 300px;
+      overflow-y: auto;
+    }
+
+    .log-item {
+      background: white;
+      border-left: 3px solid #0077b5;
+      padding: 10px;
+      margin-bottom: 8px;
+      border-radius: 4px;
+      font-size: 12px;
+    }
+
+    .log-item.log-error {
+      border-left-color: #ef4444;
+    }
+
+    .log-item.log-crash {
+      border-left-color: #dc2626;
+    }
+
+    .log-item.log-warning {
+      border-left-color: #f59e0b;
+    }
+
+    .log-item.log-performance {
+      border-left-color: #8b5cf6;
+    }
+
+    .log-header {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 6px;
+    }
+
+    .log-type {
+      font-weight: 600;
+      text-transform: uppercase;
+      font-size: 10px;
+      color: #0077b5;
+    }
+
+    .log-time {
+      font-size: 10px;
+      color: #666;
+    }
+
+    .log-message {
+      color: #333;
+      margin-bottom: 4px;
+    }
+
+    .log-data {
+      font-family: monospace;
+      font-size: 10px;
+      color: #666;
+      background: #f5f5f5;
+      padding: 4px 6px;
+      border-radius: 3px;
+      white-space: pre-wrap;
+      word-break: break-all;
     }
   </style>
 </head>
 <body>
   <div class="header">
     <h1>📊 LinkedIn Posts Exporter</h1>
-    <p>Extract and export your saved posts</p>
+    <p>Extract and export your saved posts (v2.7.2)</p>
   </div>
 
   <div class="content">
@@ -251,6 +389,34 @@
         <span class="stat-label">Last Extraction</span>
         <span class="stat-value" id="lastExtraction">Never</span>
       </div>
+      <div class="stat-item">
+        <span class="stat-label">Errors (24h)</span>
+        <span class="stat-value" id="errorCount">0</span>
+      </div>
+      <div class="stat-item">
+        <span class="stat-label">Crashes (24h)</span>
+        <span class="stat-value" id="crashCount">0</span>
+      </div>
+    </div>
+
+    <!-- Logs Panel (hidden by default) -->
+    <div class="logs-panel" id="logsPanel">
+      <div class="logs-header">
+        <h4>📋 Event Logs</h4>
+        <div class="logs-actions">
+          <button class="button button-outline button-small" id="exportLogsBtn">Export</button>
+          <button class="button button-danger button-small" id="clearLogsBtn">Clear</button>
+        </div>
+      </div>
+      <div class="tabs">
+        <button class="tab active" data-filter="all">All</button>
+        <button class="tab" data-filter="error">Errors</button>
+        <button class="tab" data-filter="crash">Crashes</button>
+        <button class="tab" data-filter="reload">Reloads</button>
+        <button class="tab" data-filter="extraction">Extractions</button>
+        <button class="tab" data-filter="performance">Performance</button>
+      </div>
+      <div id="logsList"></div>
     </div>
 
     <button id="extractBtn" class="button button-primary">
@@ -277,13 +443,17 @@
 
     <div class="divider"></div>
 
+    <button id="viewLogsBtn" class="button button-outline">
+      📋 View Logs
+    </button>
+
     <button id="clearBtn" class="button button-danger">
       🗑️ Clear All Data
     </button>
   </div>
 
   <div class="footer">
-    Click extension icon from saved posts page
+    v2.7.2 • Memory logging enabled • Soft refresh mode
   </div>
 
   <!-- Load database first, then popup logic -->
