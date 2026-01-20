@@ -256,6 +256,7 @@ async function autoScrollAndExtract() {
     showProgress(false);
     
     await refreshStats();
+    
     console.error('Auto-scroll error:', error);
     
     // Handle page crash
