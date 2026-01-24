@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "LinkedIn Saved Posts Exporter",
-  "version": "2.5.0",
-  "description": "Export your LinkedIn saved posts with auto-resume after reload",
+  "version": "2.8.0",
+  "description": "Export your LinkedIn saved posts with scroll position restoration after memory refresh",
   "permissions": [
     "activeTab",
     "storage",
@@ -17,6 +17,16 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Export LinkedIn Saved Posts"
+    "default_title": "Export LinkedIn Saved Posts",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
   }
 }

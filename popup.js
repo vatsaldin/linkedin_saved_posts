@@ -1,8 +1,9 @@
 /**
  * LinkedIn Saved Posts Exporter - Popup Script
- * Version: 2.7.0 - SOFT REFRESH UPDATE
+ * Version: 2.8.0 - SCROLL POSITION RESTORATION UPDATE
  * 
- * NEW: Periodic DOM cleanup with smooth scroll to prevent memory crashes
+ * NEW: Stores scroll position before soft refresh and scrolls back to it after cleanup
+ * This prevents re-scrolling through already-seen posts and significantly improves efficiency
  */
 
 let extractedPosts = [];
@@ -76,7 +77,6 @@ function fallbackToChromeStorage() {
 document.addEventListener('DOMContentLoaded', async () => {
   await initializePopup();
   
-  // Add event listeners with null checks
   const addListener = (id, handler) => {
     const element = document.getElementById(id);
     if (element) {
@@ -203,7 +203,6 @@ async function autoScrollAndExtract() {
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     
-    // Set flag for auto-resume
     await chrome.storage.local.set({ 
       autoExtractActive: true,
       autoExtractTabId: tab.id 
@@ -211,18 +210,16 @@ async function autoScrollAndExtract() {
     
     try {
       await postsDB.startNewSession();
-      await postsDB.logInfo('Auto-scroll extraction started (Soft Refresh Mode)', { tabId: tab.id, url: tab.url });
+      await postsDB.logInfo('Auto-scroll extraction started (Scroll Restoration Mode)', { tabId: tab.id, url: tab.url });
     } catch (logError) {
       console.warn('Logging failed (non-critical):', logError);
     }
     
-    // Inject floating controls
     await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: injectFloatingControls
     });
     
-    // Run extraction with soft refresh
     const results = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: autoScrollAndExtractWithSoftRefresh
@@ -238,7 +235,7 @@ async function autoScrollAndExtract() {
       const result = results[0].result;
       
       try {
-        await postsDB.logExtraction('Extraction completed (Soft Refresh)', {
+        await postsDB.logExtraction('Extraction completed (Scroll Restoration)', {
           newPosts: result.newCount,
           totalPosts: result.total,
           refreshCount: result.refreshCount
@@ -259,7 +256,6 @@ async function autoScrollAndExtract() {
     
     console.error('Auto-scroll error:', error);
     
-    // Handle page crash
     if (error.message.includes('Frame with ID') || 
         error.message.includes('removed') ||
         error.message.includes('No frame') ||
@@ -817,10 +813,11 @@ function extractAndSavePosts() {
 }
 
 // =====================================================
-// AUTO-SCROLL WITH SOFT REFRESH (INJECTED INTO PAGE)
+// AUTO-SCROLL WITH SOFT REFRESH AND SCROLL RESTORATION (INJECTED INTO PAGE)
 // =====================================================
 
 async function autoScrollAndExtractWithSoftRefresh() {
+  // Load existing posts from storage
   const existingPosts = await new Promise((resolve) => {
     chrome.storage.local.get(['linkedinPosts'], (result) => {
       resolve(result.linkedinPosts || []);
@@ -831,22 +828,25 @@ async function autoScrollAndExtractWithSoftRefresh() {
     `${p.postUrl || ''}|${p.author || ''}|${(p.postText || '').substring(0, 100)}`
   ));
   const allPosts = [...existingPosts];
-  let totalPostsExtracted = existingPosts.length; // Track real total separately
+  let totalPostsExtracted = existingPosts.length;
   
   // SOFT REFRESH SETTINGS
-  const CLEANUP_EVERY = 250;  // Perform DOM cleanup every 250 posts (LOWERED for better memory management)
-  const KEEP_LAST_N = 50;      // Keep last 50 posts in DOM (LOWERED to save memory)
-  const KEEP_IN_MEMORY = 100;  // Keep last 100 posts in RAM (rest in chrome.storage)
-  const SAVE_CHUNK_SIZE = 150; // Save every 150 posts
-  const EMERGENCY_MEMORY_MB = 600; // Emergency refresh if memory exceeds this (MB) - RAISED to prevent loops
-  const EMERGENCY_COOLDOWN_SCROLLS = 20; // Minimum scrolls between emergency refreshes
+  const CLEANUP_EVERY = 250;
+  const KEEP_LAST_N = 50;
+  const KEEP_IN_MEMORY = 100;
+  const SAVE_CHUNK_SIZE = 150;
+  const EMERGENCY_MEMORY_MB = 600;
+  const EMERGENCY_COOLDOWN_SCROLLS = 20;
+  
+  // NEW: Scroll position tracking for restoration
+  let scrollPositionBeforeRefresh = 0;  // Store DOM post count before refresh
   
   let totalNew = 0;
   let scrollAttempts = 0;
   let refreshCount = 0;
   let lastSaveCount = totalPostsExtracted;
   let lastCleanupCount = totalPostsExtracted;
-  let lastEmergencyScroll = -999; // Track last emergency refresh scroll
+  let lastEmergencyScroll = -999;
   let noNewCount = 0;
   let sameHeightCount = 0;
   let lastHeight = 0;
@@ -857,7 +857,6 @@ async function autoScrollAndExtractWithSoftRefresh() {
     const el = id => document.getElementById(id);
     if (el('scrollStatus')) el('scrollStatus').textContent = status;
     
-    // Get total from chrome.storage since we clear the in-memory array
     chrome.storage.local.get(['linkedinPosts'], (result) => {
       const actualTotal = (result.linkedinPosts || []).length;
       if (el('scrollPostCount')) el('scrollPostCount').textContent = actualTotal;
@@ -868,7 +867,6 @@ async function autoScrollAndExtractWithSoftRefresh() {
     if (el('scrollRefreshCount')) el('scrollRefreshCount').textContent = refreshes;
     if (el('scrollProgressBar')) el('scrollProgressBar').style.width = '100%';
     
-    // Update memory indicator
     if (performance.memory && el('memoryIndicator')) {
       const memMB = (performance.memory.usedJSHeapSize / 1024 / 1024).toFixed(1);
       const totalMB = (performance.memory.totalJSHeapSize / 1024 / 1024).toFixed(1);
@@ -894,23 +892,86 @@ async function autoScrollAndExtractWithSoftRefresh() {
     });
   }
   
-  // SOFT REFRESH FUNCTION - The magic happens here!
-  async function performSoftRefresh() {
-    console.log('🔄 Starting soft refresh...');
-    refreshCount++;
+  // NEW: Function to count currently visible posts in DOM (for scroll restoration)
+  function countVisiblePosts() {
+    const postSelectors = ['li.reusable-search__result-container', '.entity-result', 'ul[role="list"] > li'];
+    for (const sel of postSelectors) {
+      const elements = document.querySelectorAll(sel);
+      if (elements.length > 0) {
+        return elements.length;
+      }
+    }
+    return 0;
+  }
+  
+  // NEW: Function to scroll back to approximate position after refresh
+  async function scrollBackToPosition(targetPostCount) {
+    console.log(`📍 Attempting to scroll back to position (target: ~${targetPostCount} posts in DOM)...`);
     
-    // Log memory BEFORE cleanup
-    const memBefore = performance.memory ? 
-      (performance.memory.usedJSHeapSize / 1024 / 1024).toFixed(2) : null;
-    
-    // Show refresh indicator
     const indicator = document.getElementById('refreshIndicator');
     if (indicator) {
       indicator.classList.add('show');
-      indicator.textContent = '🔄 Optimizing memory... (scrolling to top)';
+      indicator.textContent = `📍 Scrolling back to position...`;
     }
     
-    // Update URL (like the extension you observed)
+    let currentPostCount = 0;
+    let scrollAttemptCount = 0;
+    const maxScrollAttempts = 50; // Prevent infinite loop
+    
+    // Scroll down gradually until we reach approximately the same number of posts
+    while (currentPostCount < targetPostCount && scrollAttemptCount < maxScrollAttempts) {
+      // Scroll down by viewport height
+      window.scrollBy(0, window.innerHeight);
+      
+      // Also scroll main containers
+      const main = document.querySelector('main');
+      if (main) main.scrollTop += window.innerHeight;
+      
+      const scaffoldMain = document.querySelector('.scaffold-layout__main');
+      if (scaffoldMain) scaffoldMain.scrollTop += window.innerHeight;
+      
+      // Wait for content to load
+      await new Promise(r => setTimeout(r, 300));
+      
+      currentPostCount = countVisiblePosts();
+      scrollAttemptCount++;
+      
+      // Update UI to show progress
+      if (indicator) {
+        const progress = Math.min(100, Math.round((currentPostCount / targetPostCount) * 100));
+        indicator.textContent = `📍 Scrolling back... ${progress}% (${currentPostCount}/${targetPostCount})`;
+      }
+    }
+    
+    console.log(`✅ Scrolled back: found ${currentPostCount} posts (target was ${targetPostCount}) in ${scrollAttemptCount} attempts`);
+    
+    if (indicator) {
+      indicator.textContent = `✅ Position restored! Continuing...`;
+      setTimeout(() => indicator.classList.remove('show'), 1500);
+    }
+    
+    // Small pause to stabilize
+    await new Promise(r => setTimeout(r, 500));
+  }
+  
+  // SOFT REFRESH FUNCTION - Now with scroll position restoration!
+  async function performSoftRefresh() {
+    console.log('🔄 Starting soft refresh with scroll restoration...');
+    refreshCount++;
+    
+    const memBefore = performance.memory ? 
+      (performance.memory.usedJSHeapSize / 1024 / 1024).toFixed(2) : null;
+    
+    const indicator = document.getElementById('refreshIndicator');
+    if (indicator) {
+      indicator.classList.add('show');
+      indicator.textContent = '🔄 Optimizing memory... (saving position)';
+    }
+    
+    // NEW: CRITICAL - Store current DOM post count BEFORE scrolling to top
+    scrollPositionBeforeRefresh = countVisiblePosts();
+    console.log(`📍 Storing scroll position: ${scrollPositionBeforeRefresh} posts in DOM`);
+    
     try {
       history.replaceState(
         { extracting: true, cleaned: true },
@@ -921,13 +982,11 @@ async function autoScrollAndExtractWithSoftRefresh() {
       console.warn('Could not update URL:', e);
     }
     
-    // 1. Scroll to top SMOOTHLY (this is what you saw!)
+    // Scroll to top smoothly
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    
-    // Wait for smooth scroll animation
     await new Promise(r => setTimeout(r, 1000));
     
-    // 2. Remove old posts from DOM to free memory
+    // Remove old posts from DOM to free memory
     const allPostElements = document.querySelectorAll('ul[role="list"] > li');
     const toRemove = Math.max(0, allPostElements.length - KEEP_LAST_N);
     
@@ -941,30 +1000,22 @@ async function autoScrollAndExtractWithSoftRefresh() {
     
     console.log(`🗑️ Removed ${toRemove} old posts from DOM (kept ${KEEP_LAST_N})`);
     
-    // 2.5 CRITICAL: Clear the in-memory array to free RAM!
-    // We only need to track which posts we've seen, not store all the data
     const currentCount = totalPostsExtracted;
-    
-    // Save everything first
     await savePosts();
     
-    // Now clear the array and rebuild just the keys for deduplication
-    // Keep only the last KEEP_IN_MEMORY posts in memory for faster access
+    // Clear in-memory array, keep only recent posts
     const recentPosts = allPosts.slice(-KEEP_IN_MEMORY);
-    allPosts.length = 0; // Clear array
-    allPosts.push(...recentPosts); // Keep recent ones only
+    allPosts.length = 0;
+    allPosts.push(...recentPosts);
     
-    // Update seenKeys to match
     seenKeys.clear();
     recentPosts.forEach(p => {
       const key = `${p.postUrl || ''}|${p.author || ''}|${(p.postText || '').substring(0, 100)}`;
       seenKeys.add(key);
     });
     
-    console.log(`💾 Memory freed by clearing old posts: keeping ${allPosts.length} of ${currentCount} in RAM`);
-    console.log(`💾 ${currentCount - allPosts.length} posts safely stored in chrome.storage`);
+    console.log(`💾 Memory freed: keeping ${allPosts.length} of ${currentCount} in RAM`);
     
-    // Log memory AFTER cleanup
     const memAfter = performance.memory ? 
       (performance.memory.usedJSHeapSize / 1024 / 1024).toFixed(2) : null;
     
@@ -972,10 +1023,8 @@ async function autoScrollAndExtractWithSoftRefresh() {
       const freed = (parseFloat(memBefore) - parseFloat(memAfter)).toFixed(2);
       console.log(`📉 Memory: ${memBefore}MB → ${memAfter}MB (freed ${freed}MB)`);
       
-      // Log to IndexedDB
       try {
         chrome.storage.local.get(['linkedinPosts'], async (result) => {
-          const posts = result.linkedinPosts || [];
           await window.postsDB.logPerformance('Soft refresh memory', memAfter, {
             context: 'soft_refresh',
             beforeMB: memBefore,
@@ -985,7 +1034,8 @@ async function autoScrollAndExtractWithSoftRefresh() {
             postsInRAM: allPosts.length,
             postsCleared: currentCount - allPosts.length,
             domNodesRemoved: toRemove,
-            refreshNumber: refreshCount
+            refreshNumber: refreshCount,
+            scrollPositionStored: scrollPositionBeforeRefresh  // Log the position we saved
           });
         });
       } catch (error) {
@@ -993,32 +1043,18 @@ async function autoScrollAndExtractWithSoftRefresh() {
       }
     }
     
-    // Update UI
-    if (indicator) {
-      indicator.textContent = '✅ Memory optimized! Continuing...';
-    }
-    
     updateUI(`✅ Refreshed (${refreshCount})`, allPosts.length, 0, scrollAttempts, refreshCount);
     
-    // Longer pause to let browser garbage collect
-    // This gives the browser time to actually free the memory from removed DOM nodes
+    // Wait for garbage collection
     await new Promise(r => setTimeout(r, 1500));
     
-    // Log memory after cleanup to verify it worked
-    if (memAfter) {
-      const memAfterGC = performance.memory ? 
-        (performance.memory.usedJSHeapSize / 1024 / 1024).toFixed(2) : memAfter;
-      if (memAfterGC !== memAfter) {
-        console.log(`🗑️ After GC: ${memAfterGC}MB (additional ${(parseFloat(memAfter) - parseFloat(memAfterGC)).toFixed(2)}MB freed)`);
-      }
+    // NEW: SCROLL BACK TO POSITION!
+    // This is the magic - we scroll back to approximately where we were
+    if (scrollPositionBeforeRefresh > 0) {
+      await scrollBackToPosition(scrollPositionBeforeRefresh);
     }
     
-    // Hide indicator
-    if (indicator) {
-      setTimeout(() => indicator.classList.remove('show'), 1000);
-    }
-    
-    console.log('✅ Soft refresh complete, continuing extraction...');
+    console.log('✅ Soft refresh complete with scroll restoration, continuing extraction...');
   }
   
   function extractPostFromElement(postElement) {
@@ -1064,12 +1100,11 @@ async function autoScrollAndExtractWithSoftRefresh() {
     return data;
   }
   
-  console.log('🚀 Starting auto-scroll extraction (Soft Refresh Mode)...');
+  console.log('🚀 Starting auto-scroll extraction (Scroll Restoration Mode)...');
   console.log(`📊 Starting with ${totalPostsExtracted} existing posts`);
-  console.log(`⚙️ Settings: Cleanup every ${CLEANUP_EVERY} posts (or ${EMERGENCY_MEMORY_MB}MB with ${EMERGENCY_COOLDOWN_SCROLLS}-scroll cooldown), Save every ${SAVE_CHUNK_SIZE} posts`);
+  console.log(`⚙️ Settings: Cleanup every ${CLEANUP_EVERY} posts (or ${EMERGENCY_MEMORY_MB}MB), with scroll position restoration`);
   updateUI('🔄 Starting...', totalPostsExtracted, 0, 0, 0);
   
-  // Log initial memory usage
   try {
     const initialMem = performance.memory ? 
       (performance.memory.usedJSHeapSize / 1024 / 1024).toFixed(2) : null;
@@ -1098,7 +1133,6 @@ async function autoScrollAndExtractWithSoftRefresh() {
     await waitWhilePaused();
     scrollAttempts++;
     
-    // Find post elements
     const postSelectors = ['li.reusable-search__result-container', '.entity-result', 'ul[role="list"] > li'];
     let postElements = [];
     for (const sel of postSelectors) {
@@ -1117,7 +1151,7 @@ async function autoScrollAndExtractWithSoftRefresh() {
           if (!seenKeys.has(key)) {
             seenKeys.add(key);
             allPosts.push(data);
-            totalPostsExtracted++; // Increment total counter
+            totalPostsExtracted++;
             newThisRound++;
             totalNew++;
           }
@@ -1127,8 +1161,7 @@ async function autoScrollAndExtractWithSoftRefresh() {
       }
     });
     
-    // EMERGENCY: Check if memory is critically high (regardless of post count)
-    // But only if we haven't done an emergency refresh recently (cooldown)
+    // EMERGENCY: Check if memory is critically high
     let needsEmergencyRefresh = false;
     if (performance.memory) {
       const currentMemoryMB = performance.memory.usedJSHeapSize / 1024 / 1024;
@@ -1137,26 +1170,19 @@ async function autoScrollAndExtractWithSoftRefresh() {
       if (currentMemoryMB > EMERGENCY_MEMORY_MB && scrollsSinceLastEmergency >= EMERGENCY_COOLDOWN_SCROLLS) {
         console.warn(`⚠️ EMERGENCY: Memory at ${currentMemoryMB.toFixed(1)}MB, triggering refresh!`);
         needsEmergencyRefresh = true;
-        lastEmergencyScroll = scrollAttempts; // Record this emergency refresh
-      } else if (currentMemoryMB > EMERGENCY_MEMORY_MB) {
-        console.log(`⏳ High memory (${currentMemoryMB.toFixed(1)}MB) but in cooldown (${scrollsSinceLastEmergency}/${EMERGENCY_COOLDOWN_SCROLLS} scrolls)`);
+        lastEmergencyScroll = scrollAttempts;
       }
     }
     
-    // Check if it's time for SOFT REFRESH (post count OR emergency memory)
+    // Check if it's time for SOFT REFRESH with SCROLL RESTORATION
     if (needsEmergencyRefresh) {
-      // Emergency refresh - don't update lastCleanupCount to allow normal refresh to still happen
       updateUI(`⚠️ Emergency refresh (high memory)`, totalPostsExtracted, newThisRound, scrollAttempts, refreshCount);
-      await performSoftRefresh();
-      // Don't update lastCleanupCount here - let normal cleanup happen based on post count
+      await performSoftRefresh();  // This now includes scroll restoration!
     } else if (totalPostsExtracted - lastCleanupCount >= CLEANUP_EVERY) {
-      // Normal scheduled refresh
-      await performSoftRefresh();
+      await performSoftRefresh();  // This now includes scroll restoration!
       lastCleanupCount = totalPostsExtracted;
       lastSaveCount = totalPostsExtracted;
-    }
-    // Otherwise, just regular save
-    else if (totalPostsExtracted - lastSaveCount >= SAVE_CHUNK_SIZE) {
+    } else if (totalPostsExtracted - lastSaveCount >= SAVE_CHUNK_SIZE) {
       await savePosts();
       lastSaveCount = totalPostsExtracted;
     }
@@ -1172,7 +1198,6 @@ async function autoScrollAndExtractWithSoftRefresh() {
     console.log(`Scroll ${scrollAttempts}: +${newThisRound} new, total ${totalPostsExtracted}, height: ${currentHeight}`);
     updateUI(`🔄 Scrolling... (${scrollAttempts})`, totalPostsExtracted, newThisRound, scrollAttempts, refreshCount);
     
-    // Periodic memory logging (every 20 scrolls)
     if (scrollAttempts % 20 === 0) {
       try {
         const currentMem = performance.memory ? 
@@ -1190,7 +1215,7 @@ async function autoScrollAndExtractWithSoftRefresh() {
           });
         }
       } catch (error) {
-        // Non-critical, continue extraction
+        // Non-critical
       }
     }
     
@@ -1201,7 +1226,6 @@ async function autoScrollAndExtractWithSoftRefresh() {
     if (noNewCount >= maxNoNew && sameHeightCount >= maxSameHeight) {
       await savePosts();
       
-      // Log final memory usage
       try {
         const finalMem = performance.memory ? 
           (performance.memory.usedJSHeapSize / 1024 / 1024).toFixed(2) : null;
@@ -1248,7 +1272,6 @@ async function autoScrollAndExtractWithSoftRefresh() {
     const scaffoldMain = document.querySelector('.scaffold-layout__main');
     if (scaffoldMain) scaffoldMain.scrollTop = scaffoldMain.scrollHeight;
     
-    // Click "Show more" buttons
     const buttons = document.querySelectorAll('button');
     for (const btn of buttons) {
       const text = btn.textContent.toLowerCase();

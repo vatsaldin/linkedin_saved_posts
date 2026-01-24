@@ -1,3 +1,17 @@
+/**
+ * LinkedIn Saved Posts Exporter - Content Script
+ * Version: 2.8.0
+ * 
+ * This script provides a manual "Export Posts" floating button on the LinkedIn saved posts page.
+ * It coexists with the popup-based extraction by:
+ * 1. Hiding itself when popup extraction is running
+ * 2. Checking extraction state before showing
+ * 3. Using distinct IDs to avoid conflicts
+ * 
+ * NOTE: The popup.js injects its own floating controls (linkedin-scroll-controls)
+ * which will hide this button during extraction.
+ */
+
 let extractedPosts = [];
 let isExtracting = false;
 
@@ -14,6 +28,11 @@ function injectStyles() {
       right: 20px;
       z-index: 999999;
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+    }
+
+    /* FIX: Hide this button when popup extraction controls are visible */
+    #linkedin-export-btn.hidden-during-extraction {
+      display: none !important;
     }
 
     .export-btn-container {
@@ -127,9 +146,22 @@ function injectStyles() {
   document.head.appendChild(style);
 }
 
+// FIX: Check if popup extraction is running
+function isPopupExtractionRunning() {
+  // Check if the popup's floating controls exist
+  return document.getElementById('linkedin-scroll-controls') !== null;
+}
+
 // Create the floating export button
 function createExportButton() {
+  // FIX: Don't create if already exists
   if (document.getElementById('linkedin-export-btn')) return;
+  
+  // FIX: Don't create if popup extraction is running
+  if (isPopupExtractionRunning()) {
+    console.log('Popup extraction running, not creating content.js export button');
+    return;
+  }
 
   const button = document.createElement('div');
   button.id = 'linkedin-export-btn';
@@ -173,9 +205,10 @@ function createExportButton() {
   document.getElementById('clearBtn').addEventListener('click', clearData);
 
   // Load saved posts
-  chrome.storage.local.get(['savedPosts'], (result) => {
-    if (result.savedPosts) {
-      extractedPosts = result.savedPosts;
+  chrome.storage.local.get(['linkedinPosts'], (result) => {
+    // FIX: Use linkedinPosts (consistent with popup.js) instead of savedPosts
+    if (result.linkedinPosts) {
+      extractedPosts = result.linkedinPosts;
       updatePostCount();
     }
   });
@@ -250,8 +283,11 @@ function extractPosts() {
     }
   });
 
-  // Save to storage
-  chrome.storage.local.set({ savedPosts: extractedPosts });
+  // FIX: Save to storage with consistent key (linkedinPosts)
+  chrome.storage.local.set({ 
+    linkedinPosts: extractedPosts,
+    lastExtraction: new Date().toISOString()
+  });
   updatePostCount();
 
   showStatus(`Extracted ${newPostsCount} new posts! Total: ${extractedPosts.length}`, 'success');
@@ -275,20 +311,13 @@ function extractPostData(postElement) {
       mentions: []
     };
 
-    // ============================================================
-    // NEW: Extract author from entity-result__content-actor
-    // Target: entity-result__content-actor pt0 t-12 t-black--light
-    // ============================================================
+    // Extract author from entity-result__content-actor
     const contentActorElement = postElement.querySelector('.entity-result__content-actor');
     if (contentActorElement) {
-      // The content actor contains the original post author info
-      // Usually formatted like "Author Name • Title/Description"
       const actorText = contentActorElement.textContent.trim();
       console.log(`Found content actor text: ${actorText}`);
       
-      // Parse the actor text - typically "Name • Title" or just text
       if (actorText) {
-        // Split by bullet point or other separators
         const parts = actorText.split(/[•·|]/);
         if (parts.length >= 1) {
           data.author = parts[0].trim();
@@ -298,23 +327,21 @@ function extractPostData(postElement) {
         }
       }
       
-      // Try to find author URL within the content actor
       const actorLink = contentActorElement.querySelector('a[href*="/in/"], a[href*="/company/"]');
       if (actorLink) {
         data.authorUrl = actorLink.href;
       }
     }
     
-    // Get the content container - find div.linked-area.flex-1 inside
+    // Get the content container
     let contentContainer = postElement;
     const linkedArea = postElement.querySelector('div.linked-area.flex-1');
     if (linkedArea) {
       contentContainer = linkedArea;
     }
     
-    // Fallback author extraction if content-actor didn't work
+    // Fallback author extraction
     if (!data.author) {
-      // Try title text container
       const titleTextContainer = postElement.querySelector('.entity-result__title-text');
       if (titleTextContainer) {
         const authorLink = titleTextContainer.querySelector('a');
@@ -360,7 +387,7 @@ function extractPostData(postElement) {
       }
     }
 
-    // EXTRACT AUTHOR TITLE if not already extracted
+    // Extract author title if not already extracted
     if (!data.authorTitle) {
       const subtitleSelectors = [
         '.entity-result__primary-subtitle',
@@ -377,7 +404,7 @@ function extractPostData(postElement) {
       }
     }
 
-    // EXTRACT POST TEXT
+    // Extract post text
     const paragraphElement = contentContainer.querySelector('p.entity-result__content-summary');
     if (paragraphElement) {
       data.postText = paragraphElement.innerText.trim();
@@ -394,7 +421,7 @@ function extractPostData(postElement) {
       }
     }
 
-    // EXTRACT POST URL
+    // Extract post URL
     const postLinkSelectors = [
       'a[href*="/feed/update/"]',
       'a[href*="/posts/"]',
@@ -409,13 +436,13 @@ function extractPostData(postElement) {
       }
     }
 
-    // EXTRACT TIMESTAMP
+    // Extract timestamp
     const timeElement = postElement.querySelector('time');
     if (timeElement) {
       data.timestamp = timeElement.getAttribute('datetime') || timeElement.textContent.trim();
     }
 
-    // EXTRACT HASHTAGS
+    // Extract hashtags
     const hashtagLinks = postElement.querySelectorAll('a[href*="/feed/hashtag/"]');
     hashtagLinks.forEach(tag => {
       const hashtag = tag.textContent.trim();
@@ -424,7 +451,7 @@ function extractPostData(postElement) {
       }
     });
 
-    // EXTRACT IMAGES
+    // Extract images
     const images = postElement.querySelectorAll('img[src]:not([src*="static"]):not([src*="ghost"])');
     images.forEach(img => {
       if (img.src && !data.imageUrls.includes(img.src)) {
@@ -432,7 +459,7 @@ function extractPostData(postElement) {
       }
     });
 
-    // EXTRACT ENGAGEMENT METRICS
+    // Extract engagement metrics
     const socialCounts = postElement.querySelector('.social-details-social-counts');
     if (socialCounts) {
       const likesEl = socialCounts.querySelector('.social-details-social-counts__reactions-count');
@@ -479,27 +506,45 @@ async function autoScrollAndExtract() {
 
   const initialCount = extractedPosts.length;
   let scrollAttempts = 0;
-  const maxScrollAttempts = 30;
+  const maxScrollAttempts = 200;  // Increased limit
   let noNewPostsCount = 0;
+  let sameHeightCount = 0;
+  let lastHeight = document.body.scrollHeight;
 
-  while (scrollAttempts < maxScrollAttempts && noNewPostsCount < 3) {
+  while (scrollAttempts < maxScrollAttempts) {
     const beforeCount = extractedPosts.length;
+    const beforeHeight = document.body.scrollHeight;
 
     extractPosts();
 
-    window.scrollBy(0, window.innerHeight);
-
+    window.scrollTo(0, document.body.scrollHeight);
     await sleep(2000);
 
     scrollAttempts++;
 
+    // Track no new posts
     if (extractedPosts.length === beforeCount) {
       noNewPostsCount++;
     } else {
       noNewPostsCount = 0;
     }
+    
+    // Track same height
+    const currentHeight = document.body.scrollHeight;
+    if (currentHeight === beforeHeight) {
+      sameHeightCount++;
+    } else {
+      sameHeightCount = 0;
+      lastHeight = currentHeight;
+    }
 
-    showStatus(`Scrolling... Found ${extractedPosts.length} posts`, 'info');
+    showStatus(`Scrolling... Found ${extractedPosts.length} posts (scroll ${scrollAttempts})`, 'info');
+    
+    // Use AND logic - BOTH conditions must be true to stop
+    if (noNewPostsCount >= 8 && sameHeightCount >= 8) {
+      showStatus('No more new posts found, stopping...', 'info');
+      break;
+    }
   }
 
   isExtracting = false;
@@ -606,25 +651,67 @@ function convertToMarkdown(posts) {
 function clearData() {
   if (confirm(`Clear all ${extractedPosts.length} posts?`)) {
     extractedPosts = [];
-    chrome.storage.local.set({ savedPosts: [] });
+    // FIX: Clear the correct storage key
+    chrome.storage.local.set({ linkedinPosts: [] });
     updatePostCount();
     showStatus('All data cleared', 'success');
   }
 }
 
+// FIX: Watch for popup extraction controls appearing/disappearing
+function setupExtractionWatcher() {
+  // Check periodically if popup extraction is running
+  setInterval(() => {
+    const exportBtn = document.getElementById('linkedin-export-btn');
+    const popupControls = document.getElementById('linkedin-scroll-controls');
+    
+    if (exportBtn) {
+      if (popupControls) {
+        // Hide our button when popup controls are visible
+        exportBtn.classList.add('hidden-during-extraction');
+      } else {
+        // Show our button when popup controls are gone
+        exportBtn.classList.remove('hidden-during-extraction');
+      }
+    }
+  }, 1000);
+}
+
 // Initialize
 function init() {
   if (window.location.href.includes('/my-items/saved-posts')) {
+    // Always inject styles and create button
     injectStyles();
     createExportButton();
-    console.log('LinkedIn Export Extension initialized with entity-result__content-actor selector');
+    setupExtractionWatcher();
+    console.log('LinkedIn Export Extension (content.js) initialized v2.8.1');
+    
+    // Hide if popup extraction is running
+    chrome.storage.local.get(['autoExtractActive'], (result) => {
+      if (result.autoExtractActive) {
+        const exportBtn = document.getElementById('linkedin-export-btn');
+        if (exportBtn) {
+          exportBtn.style.display = 'none';
+        }
+      }
+    });
   }
 }
 
+// FIX: Don't initialize immediately if popup extraction might be running
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', init);
 } else {
-  init();
+  // Small delay to let popup.js cleanup run first if needed
+  setTimeout(init, 500);
 }
 
-setTimeout(init, 1000);
+// Reinitialize after URL changes (SPA navigation)
+let lastUrl = location.href;
+new MutationObserver(() => {
+  const url = location.href;
+  if (url !== lastUrl) {
+    lastUrl = url;
+    setTimeout(init, 1000);
+  }
+}).observe(document, { subtree: true, childList: true });

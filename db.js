@@ -1,6 +1,6 @@
 /**
  * IndexedDB Database Manager for LinkedIn Saved Posts Exporter
- * Version: 2.6.0 - CRASH RECOVERY UPDATE
+ * Version: 2.9.1 - Fixed template literals
  * Provides persistent caching with CHUNKED COMMITS to prevent data loss
  */
 
@@ -100,14 +100,14 @@ class PostsDatabase {
    * @private
    */
   _generateHash(post) {
-    const hashString = `${post.author || 'unknown'}_${post.text || ''}_${post.postUrl || ''}`;
+    const hashString = (post.author || 'unknown') + '_' + (post.text || '') + '_' + (post.postUrl || '');
     let hash = 0;
     for (let i = 0; i < hashString.length; i++) {
       const char = hashString.charCodeAt(i);
       hash = ((hash << 5) - hash) + char;
       hash = hash & hash;
     }
-    return `post_${Math.abs(hash)}`;
+    return 'post_' + Math.abs(hash);
   }
 
   /**
@@ -118,7 +118,7 @@ class PostsDatabase {
     let sessionId = await this.getMetadata('currentSessionId');
     
     if (!sessionId) {
-      sessionId = `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+      sessionId = 'session_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
       await this.setMetadata('currentSessionId', sessionId);
     }
     
@@ -130,9 +130,9 @@ class PostsDatabase {
    * @returns {Promise<string>} - New session ID
    */
   async startNewSession() {
-    const sessionId = `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    const sessionId = 'session_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
     await this.setMetadata('currentSessionId', sessionId);
-    console.log(`[SESSION] New extraction session started: ${sessionId}`);
+    console.log('[SESSION] New extraction session started: ' + sessionId);
     return sessionId;
   }
 
@@ -145,7 +145,7 @@ class PostsDatabase {
   async addPostsChunked(posts, onProgress = null) {
     await this.init();
     
-    console.log(`🔄 Starting chunked save of ${posts.length} posts (chunks of ${CHUNK_SIZE})`);
+    console.log('Starting chunked save of ' + posts.length + ' posts (chunks of ' + CHUNK_SIZE + ')');
     
     // Get existing posts for deduplication
     const existingPosts = await this.getAllPosts();
@@ -177,7 +177,7 @@ class PostsDatabase {
       chunks.push(newPosts.slice(i, i + CHUNK_SIZE));
     }
 
-    console.log(`📦 Split into ${chunks.length} chunks`);
+    console.log('Split into ' + chunks.length + ' chunks');
 
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i];
@@ -186,7 +186,7 @@ class PostsDatabase {
         await this._batchAdd(chunk);
         totalAdded += chunk.length;
         
-        console.log(`✅ Chunk ${i + 1}/${chunks.length} saved (${chunk.length} posts) - Total: ${totalAdded}`);
+        console.log('Chunk ' + (i + 1) + '/' + chunks.length + ' saved (' + chunk.length + ' posts) - Total: ' + totalAdded);
         
         if (onProgress) {
           onProgress({
@@ -201,8 +201,8 @@ class PostsDatabase {
         await new Promise(resolve => setTimeout(resolve, 10));
         
       } catch (error) {
-        console.error(`❌ Error saving chunk ${i + 1}:`, error);
-        await this.logError(`Chunk save failed at ${i + 1}/${chunks.length}`, error, {
+        console.error('Error saving chunk ' + (i + 1) + ':', error);
+        await this.logError('Chunk save failed at ' + (i + 1) + '/' + chunks.length, error, {
           chunkSize: chunk.length,
           totalProcessed: totalAdded
         });
@@ -216,7 +216,7 @@ class PostsDatabase {
     await this.setMetadata('lastExtraction', new Date().toISOString());
     
     const finalTotal = existingPosts.length + totalAdded;
-    console.log(`✨ Chunked save complete: ${totalAdded} added, ${totalDuplicates} duplicates, ${finalTotal} total`);
+    console.log('Chunked save complete: ' + totalAdded + ' added, ' + totalDuplicates + ' duplicates, ' + finalTotal + ' total');
     
     return { 
       addedCount: totalAdded, 
@@ -230,7 +230,7 @@ class PostsDatabase {
    * @deprecated Use addPostsChunked for better crash resilience
    */
   async addPosts(posts) {
-    console.warn('⚠️ Using legacy addPosts - consider addPostsChunked for better reliability');
+    console.warn('Using legacy addPosts - consider addPostsChunked for better reliability');
     return this.addPostsChunked(posts);
   }
 
@@ -499,7 +499,7 @@ class PostsDatabase {
       const request = store.add(logEntry);
       
       request.onsuccess = () => {
-        console.log(`[LOG ${type.toUpperCase()}] ${message}`, data);
+        console.log('[LOG ' + type.toUpperCase() + '] ' + message, data);
         resolve(request.result);
       };
       
@@ -629,7 +629,7 @@ class PostsDatabase {
       let deleted = 0;
       
       transaction.oncomplete = () => {
-        console.log(`Cleared ${deleted} old logs (older than ${daysOld} days)`);
+        console.log('Cleared ' + deleted + ' old logs (older than ' + daysOld + ' days)');
         resolve(deleted);
       };
       
