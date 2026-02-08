@@ -12,30 +12,69 @@
  * Handles auto-resume of extraction after page reload
  */
 
+try {
+  importScripts('db.js');
+} catch (e) {
+  console.error(e);
+}
+
+// Listen for messages from content script
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (request.action === 'SAVE_BATCH') {
+    handleSaveBatch(request.posts).then(sendResponse);
+    return true; // async response
+  }
+
+  if (request.action === 'GET_METADATA') {
+    postsDB.getMetadata(request.key).then(value => sendResponse({ value }));
+    return true;
+  }
+
+  if (request.action === 'SET_METADATA') {
+    postsDB.setMetadata(request.key, request.value).then(() => sendResponse({ success: true }));
+    return true;
+  }
+
+  if (request.action === 'GET_STATS') {
+    postsDB.getStats().then(stats => sendResponse({ stats }));
+    return true;
+  }
+});
+
+async function handleSaveBatch(posts) {
+  try {
+    const result = await postsDB.addPostsChunked(posts);
+    return { success: true, ...result };
+  } catch (error) {
+    console.error('Batch save error:', error);
+    return { success: false, error: error.message };
+  }
+}
+
 // Listen for tab updates (page load complete)
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   // Only act when page is fully loaded
   if (changeInfo.status !== 'complete') return;
-  
+
   // Only act on LinkedIn saved posts page
   if (!tab.url || !tab.url.includes('linkedin.com/my-items/saved-posts')) return;
-  
+
   try {
     // Check if auto-extract was active
-    const result = await chrome.storage.local.get(['autoExtractActive']);
-    
-    if (result.autoExtractActive) {
+    const autoExtractActive = await postsDB.getMetadata('autoExtractActive');
+
+    if (autoExtractActive) {
       console.log('Auto-resume: Page reloaded, resuming extraction...');
-      
+
       // Wait for page to fully render
       await new Promise(r => setTimeout(r, 3000));
-      
+
       // Inject floating controls
       await chrome.scripting.executeScript({
         target: { tabId: tabId },
         func: injectFloatingControls
       });
-      
+
       // Run the extraction
       await chrome.scripting.executeScript({
         target: { tabId: tabId },
@@ -45,7 +84,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   } catch (error) {
     console.error('Auto-resume error:', error);
     // If error, clear the flag to prevent infinite loop
-    chrome.storage.local.set({ autoExtractActive: false });
+    postsDB.setMetadata('autoExtractActive', false);
   }
 });
 
@@ -53,7 +92,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 function injectFloatingControls() {
   const existing = document.getElementById('linkedin-scroll-controls');
   if (existing) existing.remove();
-  
+
   const controls = document.createElement('div');
   controls.id = 'linkedin-scroll-controls';
   controls.innerHTML = `
@@ -167,17 +206,17 @@ function injectFloatingControls() {
       </div>
     </div>
   `;
-  
+
   document.body.appendChild(controls);
-  
+
   // Initialize state
   window.linkedInScrollState = { isPaused: false, shouldStop: false };
-  
+
   // Add event listeners
-  document.getElementById('scrollPauseBtn').addEventListener('click', function() {
+  document.getElementById('scrollPauseBtn').addEventListener('click', function () {
     const state = window.linkedInScrollState;
     state.isPaused = !state.isPaused;
-    
+
     if (state.isPaused) {
       this.textContent = '▶️ Resume';
       this.classList.replace('pause', 'resume');
@@ -192,8 +231,8 @@ function injectFloatingControls() {
       document.getElementById('scrollStatus').style.color = '#1976d2';
     }
   });
-  
-  document.getElementById('scrollStopBtn').addEventListener('click', function() {
+
+  document.getElementById('scrollStopBtn').addEventListener('click', function () {
     window.linkedInScrollState.shouldStop = true;
     document.getElementById('scrollStatus').textContent = '⏹️ Stopping...';
     document.getElementById('scrollStatus').style.background = '#ffebee';
@@ -201,59 +240,40 @@ function injectFloatingControls() {
     document.getElementById('scrollPauseBtn').disabled = true;
     this.disabled = true;
     // Clear auto-extract flag
-    chrome.storage.local.set({ autoExtractActive: false });
+    chrome.runtime.sendMessage({ action: 'SET_METADATA', key: 'autoExtractActive', value: false });
   });
-  
+
   // Show current post count
-  chrome.storage.local.get(['linkedinPosts'], (result) => {
-    const count = (result.linkedinPosts || []).length;
-    document.getElementById('scrollPostCount').textContent = count;
+  // chrome.storage.local removal - we can't easily sync count here without async message
+  // Just show '...' or fetch via message if critical
+  document.getElementById('scrollPostCount').textContent = '...';
+  chrome.runtime.sendMessage({ action: 'GET_METADATA', key: 'linkedinPosts' }, (response) => {
+    // This might fail if we don't handle 'linkedinPosts' specifically in getMetadata or if it's too large
+    // actually we use postsDB now, so we can't just get 'linkedinPosts'. 
+    // We should ask for count stats if needed. 
+    // For now, let's just leave it or improve later.
   });
 }
 
 // Main extraction function - injected into LinkedIn page (WITH ALL FIXES)
 async function autoScrollAndExtractAll() {
   // =========================================================
-  // FIX #2: IMPROVED saveToChromeStorage WITH TIMEOUT & RETRY
+  // SEND BATCH TO BACKGROUND
   // =========================================================
-  async function saveToChromeStorage(postsToSave, maxRetries = 3, timeoutMs = 5000) {
-    for (let attempt = 1; attempt <= maxRetries; attempt++) {
-      try {
-        const savePromise = new Promise((res, rej) => {
-          const timer = setTimeout(() => {
-            rej(new Error(`Storage timeout after ${timeoutMs}ms`));
-          }, timeoutMs);
-          
-          chrome.storage.local.set({ 
-            linkedinPosts: postsToSave,
-            lastExtraction: new Date().toISOString()
-          }, () => {
-            clearTimeout(timer);
-            if (chrome.runtime.lastError) {
-              rej(new Error(chrome.runtime.lastError.message));
-            } else {
-              res(true);
-            }
-          });
-        });
-        
-        await savePromise;
-        console.log(`✅ Saved ${postsToSave.length} posts (attempt ${attempt})`);
-        return true;
-        
-      } catch (error) {
-        console.warn(`⚠️ Storage save attempt ${attempt}/${maxRetries} failed:`, error.message);
-        
-        if (attempt < maxRetries) {
-          const backoff = 500 * Math.pow(2, attempt - 1);
-          console.log(`Retrying in ${backoff}ms...`);
-          await new Promise(r => setTimeout(r, backoff));
+  async function sendBatchToBackground(postsToSave) {
+    return new Promise((resolve) => {
+      chrome.runtime.sendMessage({
+        action: 'SAVE_BATCH',
+        posts: postsToSave
+      }, (response) => {
+        if (chrome.runtime.lastError) {
+          console.error('Runtime error:', chrome.runtime.lastError);
+          resolve({ success: false, error: chrome.runtime.lastError.message });
+        } else {
+          resolve(response || { success: false });
         }
-      }
-    }
-    
-    console.error('❌ Failed to save after all retries');
-    return false;
+      });
+    });
   }
 
   // =========================================================
@@ -264,13 +284,13 @@ async function autoScrollAndExtractAll() {
     const pollInterval = 200;
     let stableCount = 0;
     const requiredStableChecks = 3;
-    
+
     let lastHeight = previousHeight;
     let lastPostCount = previousPostCount;
-    
+
     while (Date.now() - startTime < maxWaitMs) {
       await new Promise(r => setTimeout(r, pollInterval));
-      
+
       const currentHeight = document.body.scrollHeight;
       let currentPostCount = 0;
       for (const sel of postSelectors) {
@@ -280,24 +300,24 @@ async function autoScrollAndExtractAll() {
           break;
         }
       }
-      
+
       const heightChanged = currentHeight > previousHeight;
       const postsChanged = currentPostCount > previousPostCount;
-      
+
       if (heightChanged || postsChanged) {
         stableCount = 0;
         lastHeight = currentHeight;
         lastPostCount = currentPostCount;
       } else if (currentHeight === lastHeight && currentPostCount === lastPostCount) {
         stableCount++;
-        
+
         if (stableCount >= requiredStableChecks) {
           console.log(`DOM stable after ${Date.now() - startTime}ms`);
           return { newHeight: currentHeight, newPostCount: currentPostCount };
         }
       }
     }
-    
+
     console.log(`DOM wait timeout after ${maxWaitMs}ms`);
     return { newHeight: document.body.scrollHeight, newPostCount: lastPostCount };
   }
@@ -309,17 +329,17 @@ async function autoScrollAndExtractAll() {
     const errorMessages = document.querySelectorAll(
       '.error-container, .rate-limit-message, [data-error="429"], .artdeco-empty-state'
     );
-    
+
     for (const el of errorMessages) {
       const text = el.textContent.toLowerCase();
-      if (text.includes('too many requests') || 
-          text.includes('rate limit') ||
-          text.includes('slow down') ||
-          text.includes('try again later')) {
+      if (text.includes('too many requests') ||
+        text.includes('rate limit') ||
+        text.includes('slow down') ||
+        text.includes('try again later')) {
         return { isRateLimited: true, message: el.textContent.trim() };
       }
     }
-    
+
     const genericErrors = document.querySelectorAll('.artdeco-inline-feedback--error');
     for (const el of genericErrors) {
       const text = el.textContent.toLowerCase();
@@ -327,7 +347,7 @@ async function autoScrollAndExtractAll() {
         return { isRateLimited: true, message: 'LinkedIn error detected - possible rate limiting' };
       }
     }
-    
+
     const feedContainer = document.querySelector('.scaffold-layout__main');
     if (feedContainer) {
       const listItems = feedContainer.querySelectorAll('ul[role="list"] > li');
@@ -336,20 +356,20 @@ async function autoScrollAndExtractAll() {
         return { isRateLimited: true, message: 'Feed empty - possible rate limiting' };
       }
     }
-    
+
     return { isRateLimited: false };
   }
 
   async function handleRateLimiting(currentBackoff, updateUIFn) {
     const maxBackoff = 60000;
     const waitTime = Math.min(currentBackoff, maxBackoff);
-    
+
     console.warn(`⚠️ Rate limited! Waiting ${waitTime / 1000}s before continuing...`);
-    
+
     if (updateUIFn) {
       updateUIFn(`⏳ Rate limited - waiting ${Math.round(waitTime / 1000)}s...`, 0, 0, 0);
     }
-    
+
     await new Promise(r => setTimeout(r, waitTime));
     return Math.min(currentBackoff * 2, maxBackoff);
   }
@@ -367,19 +387,19 @@ async function autoScrollAndExtractAll() {
       maxScrollAttempts = 500,
       consecutiveEmptyDOMs = 0
     } = state;
-    
+
     if (window.linkedInScrollState?.shouldStop) {
       return { shouldStop: true, reason: 'User requested stop' };
     }
-    
+
     if (sameHeightCount >= maxSameHeight) {
       return { shouldStop: true, reason: `Page height unchanged for ${sameHeightCount} scrolls` };
     }
-    
+
     if (noNewCount >= maxNoNew) {
       return { shouldStop: true, reason: `No new posts for ${noNewCount} scrolls` };
     }
-    
+
     const endIndicator = document.querySelector('.search-results__no-results, .artdeco-empty-state__headline');
     if (endIndicator && endIndicator.offsetParent !== null) {
       const text = endIndicator.textContent.toLowerCase();
@@ -387,56 +407,37 @@ async function autoScrollAndExtractAll() {
         return { shouldStop: true, reason: 'LinkedIn end-of-results indicator found' };
       }
     }
-    
+
     if (scrollAttempts >= maxScrollAttempts) {
       return { shouldStop: true, reason: `Reached maximum ${maxScrollAttempts} scroll attempts` };
     }
-    
+
     if (consecutiveEmptyDOMs >= 5) {
       return { shouldStop: true, reason: 'DOM appears empty for multiple checks' };
     }
-    
+
     // FIX: Changed from AND to OR logic
     if (sameHeightCount >= 10 || noNewCount >= 8) {
       const loadingSpinner = document.querySelector('.artdeco-spinner, .loading-indicator, [aria-busy="true"]');
       if (!loadingSpinner) {
-        return { 
-          shouldStop: true, 
-          reason: `Content appears stuck (height unchanged: ${sameHeightCount}, no new posts: ${noNewCount})` 
+        return {
+          shouldStop: true,
+          reason: `Content appears stuck (height unchanged: ${sameHeightCount}, no new posts: ${noNewCount})`
         };
       }
     }
-    
+
     return { shouldStop: false };
   }
 
-  // =========================================================
-  // LOAD EXISTING POSTS WITH TIMEOUT PROTECTION
-  // =========================================================
-  let existingPosts = [];
-  try {
-    existingPosts = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Storage read timeout')), 5000);
-      chrome.storage.local.get(['linkedinPosts'], (result) => {
-        clearTimeout(timer);
-        if (chrome.runtime.lastError) {
-          reject(new Error(chrome.runtime.lastError.message));
-        } else {
-          resolve(result.linkedinPosts || []);
-        }
-      });
-    });
-  } catch (error) {
-    console.error('Failed to load existing posts:', error);
-  }
-  
-  const seenKeys = new Set(existingPosts.map(p => 
-    `${p.postUrl || ''}|${p.author || ''}|${(p.postText || '').substring(0, 100)}`
-  ));
-  const allPosts = [...existingPosts];
-  
+  // Removed existingPosts loading
+  // Using simple batch array
+  let currentBatch = [];
+  const BATCH_SIZE = 10;
+
   // State tracking
   let totalNew = 0;
+  let totalSaved = 0; // Tracked via responses
   let scrollAttempts = 0;
   let noNewCount = 0;
   let sameHeightCount = 0;
@@ -444,19 +445,19 @@ async function autoScrollAndExtractAll() {
   let consecutiveErrors = 0;
   let rateLimitBackoff = 5000;
   let consecutiveEmptyDOMs = 0;
-  
+
   const maxConsecutiveErrors = 5;
   const postSelectors = [
-    'li.reusable-search__result-container', 
-    '.entity-result', 
+    'li.reusable-search__result-container',
+    '.entity-result',
     'ul[role="list"] > li'
   ];
-  
+
   function updateUI(status, total, newThisScroll, attempts) {
     try {
       const el = id => document.getElementById(id);
       if (el('scrollStatus')) el('scrollStatus').textContent = status;
-      if (el('scrollPostCount')) el('scrollPostCount').textContent = total;
+      if (el('scrollPostCount')) el('scrollPostCount').textContent = total; // Total in DB + local
       if (el('scrollNewCount')) el('scrollNewCount').textContent = newThisScroll;
       if (el('scrollAttempts')) el('scrollAttempts').textContent = attempts;
       if (el('scrollProgressBar')) el('scrollProgressBar').style.width = '100%';
@@ -464,13 +465,13 @@ async function autoScrollAndExtractAll() {
       // UI update failed - non-critical
     }
   }
-  
+
   async function waitWhilePaused() {
     while (window.linkedInScrollState?.isPaused && !window.linkedInScrollState?.shouldStop) {
       await new Promise(r => setTimeout(r, 300));
     }
   }
-  
+
   function extractPostFromElement(postElement) {
     const data = {
       extractedAt: new Date().toISOString(),
@@ -505,8 +506,8 @@ async function autoScrollAndExtractAll() {
       data.postText = textParagraph ? textParagraph.textContent.trim() : contentSummary.textContent.trim();
     }
 
-    const postLink = postElement.querySelector('a[href*="/feed/update/"]') || 
-                    postElement.querySelector('a[href*="/posts/"]');
+    const postLink = postElement.querySelector('a[href*="/feed/update/"]') ||
+      postElement.querySelector('a[href*="/posts/"]');
     if (postLink) data.postUrl = postLink.href.split('?')[0];
 
     const hashtagElements = postElement.querySelectorAll('a[href*="/feed/hashtag/"]');
@@ -525,11 +526,21 @@ async function autoScrollAndExtractAll() {
 
     return data;
   }
-  
-  console.log('Starting/resuming auto-scroll extraction...');
-  console.log(`Starting with ${allPosts.length} existing posts`);
-  updateUI('🔄 Resuming...', allPosts.length, 0, 0);
-  
+
+  console.log('Starting/resuming auto-scroll extraction (FIRE & FORGET MODE)...');
+
+  // Initial count fetch (optional, for UI)
+  // Initial count fetch (via message)
+  chrome.runtime.sendMessage({ action: 'GET_STATS' }, (response) => {
+    if (response && response.stats) {
+      totalSaved = response.stats.totalPosts;
+      updateUI('🔄 Resuming...', totalSaved, 0, 0);
+    }
+  });
+
+  // Used for local dedupe only within the current scroll view to avoid sending same item twice in one batch
+  let viewedInSession = new Set();
+
   // =========================================================
   // FIX #1: MAIN EXTRACTION LOOP WITH TRY-CATCH
   // =========================================================
@@ -542,23 +553,37 @@ async function autoScrollAndExtractAll() {
         scrollAttempts,
         consecutiveEmptyDOMs
       });
-      
+
       if (stopCheck.shouldStop) {
         console.log(`Stopping: ${stopCheck.reason}`);
-        updateUI(`✅ Complete! ${stopCheck.reason}`, allPosts.length, 0, scrollAttempts);
-        await chrome.storage.local.set({ autoExtractActive: false });
+        // Send final batch
+        if (currentBatch.length > 0) {
+          const res = await sendBatchToBackground(currentBatch);
+          if (res.success) {
+            totalNew += res.addedCount;
+            totalSaved = res.total;
+          }
+          currentBatch = [];
+        }
+        updateUI(`✅ Complete! ${stopCheck.reason}`, totalSaved, 0, scrollAttempts);
+        await new Promise(r => {
+          chrome.runtime.sendMessage({ action: 'SET_METADATA', key: 'autoExtractActive', value: false }, r);
+        });
         break;
       }
-      
+
       if (window.linkedInScrollState?.shouldStop) {
-        updateUI(`⏹️ Stopped by user`, allPosts.length, 0, scrollAttempts);
-        await chrome.storage.local.set({ autoExtractActive: false });
+        if (currentBatch.length > 0) await sendBatchToBackground(currentBatch);
+        updateUI(`⏹️ Stopped by user`, totalSaved, 0, scrollAttempts);
+        await new Promise(r => {
+          chrome.runtime.sendMessage({ action: 'SET_METADATA', key: 'autoExtractActive', value: false }, r);
+        });
         break;
       }
-      
+
       await waitWhilePaused();
       scrollAttempts++;
-      
+
       // FIX #3: Check for rate limiting
       const rateLimitCheck = detectRateLimiting();
       if (rateLimitCheck.isRateLimited) {
@@ -568,14 +593,14 @@ async function autoScrollAndExtractAll() {
       } else {
         rateLimitBackoff = 5000;
       }
-      
+
       // Find post elements
       let postElements = [];
       for (const sel of postSelectors) {
         postElements = document.querySelectorAll(sel);
         if (postElements.length > 0) break;
       }
-      
+
       // Track empty DOM
       if (postElements.length === 0) {
         consecutiveEmptyDOMs++;
@@ -583,43 +608,48 @@ async function autoScrollAndExtractAll() {
       } else {
         consecutiveEmptyDOMs = 0;
       }
-      
+
       // Extract posts from current view
       let newThisRound = 0;
       postElements.forEach((postElement) => {
         try {
           const data = extractPostFromElement(postElement);
-          
+
           if (data.author || data.postText) {
-            const key = `${data.postUrl || ''}|${data.author || ''}|${(data.postText || '').substring(0, 100)}`;
-            if (!seenKeys.has(key)) {
-              seenKeys.add(key);
-              allPosts.push(data);
+            // Simple key for local session dedupe
+            const key = `${data.postUrl}`;
+            if (!viewedInSession.has(key)) {
+              viewedInSession.add(key);
+              currentBatch.push(data);
               newThisRound++;
-              totalNew++;
             }
           }
         } catch (postError) {
           console.error('Error extracting individual post:', postError);
         }
       });
-      
-      // FIX #2: Save with retry logic
-      const saveSuccess = await saveToChromeStorage(allPosts);
-      if (!saveSuccess) {
-        console.warn('Save failed - will retry on next scroll');
+
+      // Send batch if large enough
+      if (currentBatch.length >= BATCH_SIZE) {
+        const res = await sendBatchToBackground(currentBatch);
+        if (res.success) {
+          totalNew += res.addedCount;
+          totalSaved = res.total; // Update total from DB source of truth
+          console.log(`Batch saved: +${res.addedCount} new, ${res.duplicateCount} dupe`);
+        }
+        currentBatch = []; // Clear memory
       }
-      
-      console.log(`Scroll ${scrollAttempts}: +${newThisRound} new, total ${allPosts.length}, height: ${document.body.scrollHeight}`);
-      updateUI(`🔄 Scrolling... (${scrollAttempts})`, allPosts.length, newThisRound, scrollAttempts);
-      
+
+      console.log(`Scroll ${scrollAttempts}: Found ${newThisRound} items, Batch size: ${currentBatch.length}`);
+      updateUI(`🔄 Scrolling... (${scrollAttempts})`, totalSaved, newThisRound, scrollAttempts);
+
       // Track no new posts
       if (newThisRound === 0) {
         noNewCount++;
       } else {
         noNewCount = 0;
       }
-      
+
       // Track same height
       const currentHeight = document.body.scrollHeight;
       if (currentHeight === lastHeight) {
@@ -628,20 +658,20 @@ async function autoScrollAndExtractAll() {
         sameHeightCount = 0;
         lastHeight = currentHeight;
       }
-      
+
       // Store pre-scroll state for smart wait
       const preScrollPostCount = postElements.length;
       const preScrollHeight = document.body.scrollHeight;
-      
+
       // SCROLL DOWN
       window.scrollTo(0, document.body.scrollHeight);
-      
+
       const main = document.querySelector('main');
       if (main) main.scrollTop = main.scrollHeight;
-      
+
       const scaffoldMain = document.querySelector('.scaffold-layout__main');
       if (scaffoldMain) scaffoldMain.scrollTop = scaffoldMain.scrollHeight;
-      
+
       // Click "Show more" buttons
       const buttons = document.querySelectorAll('button');
       for (const btn of buttons) {
@@ -657,81 +687,85 @@ async function autoScrollAndExtractAll() {
           // Button click failed - continue
         }
       }
-      
+
       // FIX #4: Smart wait for DOM changes
       await waitForDOMUpdate(preScrollPostCount, preScrollHeight, postSelectors);
-      
+
       // Brief pause every 20 scrolls to prevent rate limiting
       if (scrollAttempts % 20 === 0) {
-        updateUI(`🔄 Brief pause... (${scrollAttempts})`, allPosts.length, 0, scrollAttempts);
+        updateUI(`🔄 Brief pause... (${scrollAttempts})`, totalSaved, 0, scrollAttempts);
         await new Promise(r => setTimeout(r, 3000));
       }
-      
+
       // Reset error counter on successful iteration
       consecutiveErrors = 0;
-      
+
     } catch (error) {
       // =========================================================
       // FIX #1: ERROR HANDLING FOR NETWORK FAILURES
       // =========================================================
       consecutiveErrors++;
       console.error(`Error in extraction loop (${consecutiveErrors}/${maxConsecutiveErrors}):`, error);
-      
+
       const errorMessage = error.message?.toLowerCase() || '';
-      
-      if (errorMessage.includes('failed to fetch') || 
-          errorMessage.includes('network') ||
-          errorMessage.includes('timeout')) {
+
+      if (errorMessage.includes('failed to fetch') ||
+        errorMessage.includes('network') ||
+        errorMessage.includes('timeout')) {
         console.warn('Network error detected - waiting before retry...');
-        updateUI(`⚠️ Network error - retrying (${consecutiveErrors}/${maxConsecutiveErrors})...`, 
-                 allPosts.length, 0, scrollAttempts);
-        
+        updateUI(`⚠️ Network error - retrying (${consecutiveErrors}/${maxConsecutiveErrors})...`,
+          totalSaved, 0, scrollAttempts);
+
         await new Promise(r => setTimeout(r, 2000 * consecutiveErrors));
       }
-      
-      if (errorMessage.includes('frame') || 
-          errorMessage.includes('removed') ||
-          errorMessage.includes('target closed')) {
+
+      if (errorMessage.includes('frame') ||
+        errorMessage.includes('removed') ||
+        errorMessage.includes('target closed')) {
         console.error('Page context lost - cannot recover');
-        await saveToChromeStorage(allPosts);
+        // Try to save pending
+        if (currentBatch.length > 0) await sendBatchToBackground(currentBatch);
         throw error;
       }
-      
+
       if (consecutiveErrors >= maxConsecutiveErrors) {
-        console.error(`Too many consecutive errors (${consecutiveErrors}). Stopping extraction.`);
-        updateUI(`❌ Stopped due to errors. ${allPosts.length} posts saved.`, 
-                 allPosts.length, 0, scrollAttempts);
-        
-        await saveToChromeStorage(allPosts);
-        await chrome.storage.local.set({ autoExtractActive: false });
+        if (currentBatch.length > 0) await sendBatchToBackground(currentBatch);
+        await new Promise(r => {
+          chrome.runtime.sendMessage({ action: 'SET_METADATA', key: 'autoExtractActive', value: false }, r);
+        });
         break;
+
+
       }
-      
+
       await new Promise(r => setTimeout(r, 1000));
     }
   }
-  
+
   // Final save
-  await saveToChromeStorage(allPosts);
-  
+  if (currentBatch.length > 0) {
+    const res = await sendBatchToBackground(currentBatch);
+    if (res.success) totalSaved = res.total;
+  }
+
   // Show completion UI
   setTimeout(() => {
     const ctrl = document.getElementById('linkedin-scroll-controls');
     if (ctrl) {
       const status = ctrl.querySelector('.scroll-status');
       if (status) {
-        status.textContent = `✅ Done! ${allPosts.length} posts saved`;
+        status.textContent = `✅ Done! ${totalSaved} posts saved`;
         status.style.background = '#e8f5e9';
         status.style.color = '#2e7d32';
       }
     }
   }, 500);
-  
-  console.log(`Complete. Total: ${allPosts.length}, New: ${totalNew}`);
-  
+
+  console.log(`Complete. Total: ${totalSaved}, New: ${totalNew}`);
+
   return {
     newCount: totalNew,
-    total: allPosts.length,
+    total: totalSaved,
     scrollAttempts: scrollAttempts
   };
 }

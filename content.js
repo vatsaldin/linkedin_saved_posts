@@ -1,5 +1,9 @@
-let extractedPosts = [];
+// Refactored for memory efficiency - using Background Service Worker
+let sessionNewCount = 0;
 let isExtracting = false;
+let sessionSeenUrls = new Set();
+
+
 
 // Inject styles inline
 function injectStyles() {
@@ -151,6 +155,9 @@ function createExportButton() {
         <button class="menu-btn" id="autoScrollBtn">
           🔄 Auto-scroll & Extract All
         </button>
+        <button class="menu-btn" id="extractScrollLoopBtn">
+          🔄 Extract & Scroll Loop
+        </button>
         <div class="divider"></div>
         <button class="menu-btn" id="exportJsonBtn">💾 Export as JSON</button>
         <button class="menu-btn" id="exportCsvBtn">📊 Export as CSV</button>
@@ -166,19 +173,16 @@ function createExportButton() {
   // Event listeners
   document.getElementById('exportMainBtn').addEventListener('click', toggleMenu);
   document.getElementById('extractBtn').addEventListener('click', extractPosts);
+  document.getElementById('extractScrollLoopBtn').addEventListener('click', extractAndScrollLoop);
   document.getElementById('autoScrollBtn').addEventListener('click', autoScrollAndExtract);
   document.getElementById('exportJsonBtn').addEventListener('click', () => exportData('json'));
   document.getElementById('exportCsvBtn').addEventListener('click', () => exportData('csv'));
   document.getElementById('exportMdBtn').addEventListener('click', () => exportData('md'));
   document.getElementById('clearBtn').addEventListener('click', clearData);
 
-  // Load saved posts
-  chrome.storage.local.get(['savedPosts'], (result) => {
-    if (result.savedPosts) {
-      extractedPosts = result.savedPosts;
-      updatePostCount();
-    }
-  });
+  // Load saved posts - REMOVED (using DB in background)
+  // We starts with 0 session count
+  updatePostCount(0);
 }
 
 function toggleMenu() {
@@ -198,10 +202,10 @@ function showStatus(message, type = 'info') {
   }
 }
 
-function updatePostCount() {
+function updatePostCount(count) {
   const countElement = document.getElementById('postCount');
   if (countElement) {
-    countElement.textContent = extractedPosts.length;
+    countElement.textContent = count || sessionNewCount;
   }
 }
 
@@ -212,7 +216,7 @@ function extractPosts() {
   let postElements = document.querySelectorAll('ul[role="list"] > li');
   let usedSelector = 'ul[role="list"] > li';
   console.log(`Found ${postElements.length} posts using selector: ${usedSelector}`);
-  
+
   // Fallback selectors if primary doesn't work
   if (postElements.length === 0) {
     const fallbackSelectors = [
@@ -222,7 +226,7 @@ function extractPosts() {
       '.entity-result__content-container',
       '[data-update-id]'
     ];
-    
+
     for (const selector of fallbackSelectors) {
       postElements = document.querySelectorAll(selector);
       if (postElements.length > 0) {
@@ -233,7 +237,7 @@ function extractPosts() {
     }
   }
 
-  let newPostsCount = 0;
+  let batch = [];
 
   postElements.forEach((element, index) => {
     // For link elements, get the parent LI
@@ -244,17 +248,26 @@ function extractPosts() {
     if (!postElement) return;
 
     const postData = extractPostData(postElement);
-    if (postData && !isDuplicate(postData)) {
-      extractedPosts.push(postData);
-      newPostsCount++;
+    if (postData && postData.postUrl && !sessionSeenUrls.has(postData.postUrl)) {
+      sessionSeenUrls.add(postData.postUrl);
+      batch.push(postData);
     }
   });
 
-  // Save to storage
-  chrome.storage.local.set({ savedPosts: extractedPosts });
-  updatePostCount();
-
-  showStatus(`Extracted ${newPostsCount} new posts! Total: ${extractedPosts.length}`, 'success');
+  if (batch.length > 0) {
+    chrome.runtime.sendMessage({ action: 'SAVE_BATCH', posts: batch }, (response) => {
+      if (response && response.success) {
+        sessionNewCount += response.addedCount;
+        showStatus(`Saved ${response.addedCount} new posts! Session total: ${sessionNewCount}`, 'success');
+        updatePostCount(response.total); // Update with total from DB
+      } else {
+        showStatus('Error saving posts to background', 'error');
+        console.error(response?.error);
+      }
+    });
+  } else {
+    showStatus('No new posts found on screen', 'info');
+  }
 }
 
 function extractPostData(postElement) {
@@ -285,7 +298,7 @@ function extractPostData(postElement) {
       // Usually formatted like "Author Name • Title/Description"
       const actorText = contentActorElement.textContent.trim();
       console.log(`Found content actor text: ${actorText}`);
-      
+
       // Parse the actor text - typically "Name • Title" or just text
       if (actorText) {
         // Split by bullet point or other separators
@@ -297,21 +310,21 @@ function extractPostData(postElement) {
           data.authorTitle = parts.slice(1).join(' ').trim();
         }
       }
-      
+
       // Try to find author URL within the content actor
       const actorLink = contentActorElement.querySelector('a[href*="/in/"], a[href*="/company/"]');
       if (actorLink) {
         data.authorUrl = actorLink.href;
       }
     }
-    
+
     // Get the content container - find div.linked-area.flex-1 inside
     let contentContainer = postElement;
     const linkedArea = postElement.querySelector('div.linked-area.flex-1');
     if (linkedArea) {
       contentContainer = linkedArea;
     }
-    
+
     // Fallback author extraction if content-actor didn't work
     if (!data.author) {
       // Try title text container
@@ -332,7 +345,7 @@ function extractPostData(postElement) {
         }
       }
     }
-    
+
     // If author still not found, try alternative selectors
     if (!data.author) {
       const authorSelectors = [
@@ -341,17 +354,17 @@ function extractPostData(postElement) {
         '.feed-shared-actor__name a',
         'a[href*="/in/"]'
       ];
-      
+
       let authorLink = null;
       for (const selector of authorSelectors) {
         authorLink = postElement.querySelector(selector);
         if (authorLink) break;
       }
-      
+
       if (authorLink) {
         data.authorUrl = authorLink.href;
         const authorNameEl = authorLink.querySelector('.entity-result__title-line span') ||
-                            authorLink.querySelector('.visually-hidden');
+          authorLink.querySelector('.visually-hidden');
         if (authorNameEl) {
           data.author = authorNameEl.textContent.replace(/View.*profile/gi, '').trim();
         } else {
@@ -364,10 +377,10 @@ function extractPostData(postElement) {
     if (!data.authorTitle) {
       const subtitleSelectors = [
         '.entity-result__primary-subtitle',
-        '.entity-result__secondary-subtitle', 
+        '.entity-result__secondary-subtitle',
         '.feed-shared-actor__description'
       ];
-      
+
       for (const selector of subtitleSelectors) {
         const subtitle = postElement.querySelector(selector);
         if (subtitle && subtitle.textContent.trim()) {
@@ -383,9 +396,9 @@ function extractPostData(postElement) {
       data.postText = paragraphElement.innerText.trim();
     } else {
       const textElement = contentContainer.querySelector('.entity-result__summary') ||
-                         contentContainer.querySelector('[dir="ltr"]') ||
-                         contentContainer.querySelector('.break-words') ||
-                         contentContainer.querySelector('.update-components-text');
+        contentContainer.querySelector('[dir="ltr"]') ||
+        contentContainer.querySelector('.break-words') ||
+        contentContainer.querySelector('.update-components-text');
       if (textElement) {
         data.postText = textElement.innerText.trim();
       } else {
@@ -400,7 +413,7 @@ function extractPostData(postElement) {
       'a[href*="/posts/"]',
       '.entity-result__title-text a[href*="/feed/"]'
     ];
-    
+
     for (const selector of postLinkSelectors) {
       const postLink = postElement.querySelector(selector);
       if (postLink && postLink.href) {
@@ -437,21 +450,34 @@ function extractPostData(postElement) {
     if (socialCounts) {
       const likesEl = socialCounts.querySelector('.social-details-social-counts__reactions-count');
       if (likesEl) data.likes = likesEl.textContent.trim();
-      
+
       const commentsEl = socialCounts.querySelector('.social-details-social-counts__item--comments');
       if (commentsEl) data.comments = commentsEl.textContent.trim();
-      
+
       const repostsEl = socialCounts.querySelector('.social-details-social-counts__item--reposts');
       if (repostsEl) data.reposts = repostsEl.textContent.trim();
     }
 
     // Clean up author name
     if (data.author) {
-      data.author = data.author
+      data.author = cleanText(data.author
         .replace(/Status is (offline|online|reachable|busy)/gi, '')
         .replace(/View.*profile/gi, '')
         .replace(/\s+/g, ' ')
-        .trim();
+      );
+    }
+
+    // Clean other fields
+    if (data.authorTitle) data.authorTitle = cleanText(data.authorTitle);
+    if (data.postText) data.postText = cleanText(data.postText);
+    if (data.timestamp) data.timestamp = cleanText(data.timestamp);
+    if (data.likes) data.likes = cleanText(data.likes);
+    if (data.comments) data.comments = cleanText(data.comments);
+    if (data.reposts) data.reposts = cleanText(data.reposts);
+
+    // Clean hashtags
+    if (data.hashtags && data.hashtags.length > 0) {
+      data.hashtags = data.hashtags.map(t => cleanText(t)).filter(t => t);
     }
 
     return data;
@@ -461,12 +487,8 @@ function extractPostData(postElement) {
   }
 }
 
-function isDuplicate(newPost) {
-  return extractedPosts.some(post =>
-    post.postUrl === newPost.postUrl ||
-    (post.author === newPost.author && post.postText === newPost.postText)
-  );
-}
+// isDuplicate removed - handled by background/DB
+
 
 async function autoScrollAndExtract() {
   if (isExtracting) {
@@ -477,13 +499,13 @@ async function autoScrollAndExtract() {
   isExtracting = true;
   showStatus('Auto-scrolling and extracting...', 'info');
 
-  const initialCount = extractedPosts.length;
+  const initialCount = sessionNewCount;
   let scrollAttempts = 0;
   const maxScrollAttempts = 30;
   let noNewPostsCount = 0;
 
   while (scrollAttempts < maxScrollAttempts && noNewPostsCount < 3) {
-    const beforeCount = extractedPosts.length;
+    const beforeCount = sessionNewCount;
 
     extractPosts();
 
@@ -493,18 +515,69 @@ async function autoScrollAndExtract() {
 
     scrollAttempts++;
 
-    if (extractedPosts.length === beforeCount) {
+    if (sessionNewCount === beforeCount) {
       noNewPostsCount++;
     } else {
       noNewPostsCount = 0;
     }
 
-    showStatus(`Scrolling... Found ${extractedPosts.length} posts`, 'info');
+    showStatus(`Scrolling... Found ${sessionNewCount} new posts this session`, 'info');
   }
 
   isExtracting = false;
-  const newPosts = extractedPosts.length - initialCount;
-  showStatus(`Complete! Extracted ${newPosts} new posts. Total: ${extractedPosts.length}`, 'success');
+  showStatus(`Complete! Extracted ${sessionNewCount} new posts in this session.`, 'success');
+}
+
+// =====================================================
+// EXTRACT & SCROLL LOOP (NEW)
+// =====================================================
+
+async function extractAndScrollLoop() {
+  const btn = document.getElementById('extractScrollLoopBtn');
+
+  if (isExtracting && window.isLoopActive) {
+    // STOP
+    window.isLoopActive = false;
+    isExtracting = false;
+    btn.textContent = '🔄 Extract & Scroll Loop';
+    btn.classList.remove('danger');
+    showStatus('🛑 Stopping loop...', 'warning');
+    return;
+  }
+
+  if (isExtracting) {
+    showStatus('Already extracting...', 'warning');
+    return;
+  }
+
+  // START
+  isExtracting = true;
+  window.isLoopActive = true;
+  btn.textContent = '🛑 Stop Loop';
+  btn.classList.add('danger');
+
+  showStatus('Starting extraction loop...', 'info');
+
+  try {
+    while (window.isLoopActive) {
+      // 1. Extract
+      extractPosts(); // Use existing local function
+
+      // 2. Scroll
+      window.scrollBy(0, window.innerHeight);
+
+      // 3. Wait
+      await sleep(3000);
+    }
+  } catch (e) {
+    console.error(e);
+    showStatus('Error: ' + e.message, 'error');
+  } finally {
+    isExtracting = false;
+    window.isLoopActive = false;
+    btn.textContent = '🔄 Extract & Scroll Loop';
+    btn.classList.remove('danger');
+  }
 }
 
 function sleep(ms) {
@@ -512,43 +585,7 @@ function sleep(ms) {
 }
 
 function exportData(format) {
-  if (extractedPosts.length === 0) {
-    showStatus('No posts to export', 'warning');
-    return;
-  }
-
-  let content, mimeType, filename;
-  const timestamp = new Date().toISOString().split('T')[0];
-
-  switch(format) {
-    case 'json':
-      content = JSON.stringify(extractedPosts, null, 2);
-      mimeType = 'application/json';
-      filename = `linkedin_saved_posts_${timestamp}.json`;
-      break;
-
-    case 'csv':
-      content = convertToCSV(extractedPosts);
-      mimeType = 'text/csv';
-      filename = `linkedin_saved_posts_${timestamp}.csv`;
-      break;
-
-    case 'md':
-      content = convertToMarkdown(extractedPosts);
-      mimeType = 'text/markdown';
-      filename = `linkedin_saved_posts_${timestamp}.md`;
-      break;
-  }
-
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-
-  showStatus(`Exported ${extractedPosts.length} posts as ${format.toUpperCase()}`, 'success');
+  showStatus('Please use the extension icon (popup) to export data from the database.', 'info');
 }
 
 function convertToCSV(posts) {
@@ -604,12 +641,7 @@ function convertToMarkdown(posts) {
 }
 
 function clearData() {
-  if (confirm(`Clear all ${extractedPosts.length} posts?`)) {
-    extractedPosts = [];
-    chrome.storage.local.set({ savedPosts: [] });
-    updatePostCount();
-    showStatus('All data cleared', 'success');
-  }
+  showStatus('Please use the extension icon (popup) to clear data.', 'info');
 }
 
 // Initialize

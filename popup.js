@@ -5,7 +5,7 @@
  * NEW: Periodic DOM cleanup with smooth scroll to prevent memory crashes
  */
 
-let extractedPosts = [];
+// let extractedPosts = []; // REMOVED for memory efficiency
 let isExtracting = false;
 
 // =====================================================
@@ -15,59 +15,41 @@ let isExtracting = false;
 async function initializePopup() {
   try {
     await postsDB.init();
-    await syncFromChromeStorage();
-    
-    extractedPosts = await postsDB.getAllPosts();
+    // await syncFromChromeStorage(); // REMOVED
+
+    // extractedPosts = await postsDB.getAllPosts(); // REMOVED
     const stats = await postsDB.getStats();
-    
-    updateStats();
-    
+
+    // updateStats(); // REMOVED - We set text directly below or use refreshStats
+    if (document.getElementById('postCount')) {
+      document.getElementById('postCount').textContent = stats.totalPosts || 0;
+    }
+
     if (stats.lastExtraction) {
       const lastExtractionEl = document.getElementById('lastExtraction');
       if (lastExtractionEl) {
         lastExtractionEl.textContent = new Date(stats.lastExtraction).toLocaleString();
       }
     }
-    
+
     try {
       await updateLogStats();
     } catch (logError) {
       console.warn('Log stats loading failed (non-critical):', logError);
     }
-    
-    console.log(`Loaded ${extractedPosts.length} posts from cache`);
-    
+
+    console.log(`Loaded stats: ${stats.totalPosts} posts in DB`);
+
   } catch (error) {
     console.error('Error initializing popup:', error);
-    fallbackToChromeStorage();
+    // fallbackToChromeStorage(); // REMOVED: Legacy mode deprecated
+    const status = document.getElementById('status');
+    if (status) status.textContent = 'Error loading database. Please reload extension.';
   }
 }
 
-async function syncFromChromeStorage() {
-  return new Promise((resolve) => {
-    chrome.storage.local.get(['linkedinPosts', 'lastExtraction'], async (result) => {
-      if (result.linkedinPosts && result.linkedinPosts.length > 0) {
-        console.log(`Found ${result.linkedinPosts.length} posts in chrome.storage`);
-        
-        const dbResult = await postsDB.addPostsChunked(result.linkedinPosts);
-        console.log('Synced to IndexedDB:', dbResult);
-        
-        if (result.lastExtraction) {
-          await postsDB.setMetadata('lastExtraction', result.lastExtraction);
-        }
-      }
-      resolve();
-    });
-  });
-}
-
-function fallbackToChromeStorage() {
-  console.warn('Using fallback chrome.storage mode');
-  chrome.storage.local.get(['linkedinPosts'], (result) => {
-    extractedPosts = result.linkedinPosts || [];
-    updateStats();
-  });
-}
+// async function syncFromChromeStorage() { ... } // REMOVED
+// function fallbackToChromeStorage() { ... } // REMOVED
 
 // =====================================================
 // EVENT LISTENERS
@@ -75,7 +57,7 @@ function fallbackToChromeStorage() {
 
 document.addEventListener('DOMContentLoaded', async () => {
   await initializePopup();
-  
+
   // Add event listeners with null checks
   const addListener = (id, handler) => {
     const element = document.getElementById(id);
@@ -85,8 +67,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       console.log(`Optional element not found: ${id}`);
     }
   };
-  
+
   addListener('extractBtn', extractPosts);
+  addListener('extractScrollBtn', extractAndScrollLoop);
   addListener('autoScrollBtn', autoScrollAndExtract);
   addListener('exportJsonBtn', exportToJSON);
   addListener('exportCsvBtn', exportToCSV);
@@ -95,7 +78,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   addListener('viewLogsBtn', toggleLogsPanel);
   addListener('exportLogsBtn', exportLogs);
   addListener('clearLogsBtn', clearLogs);
-  
+
   document.querySelectorAll('.tab').forEach(tab => {
     tab.addEventListener('click', () => {
       document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -120,62 +103,217 @@ function showProgress(show) {
   progress.classList.toggle('show', show);
 }
 
-function updateStats() {
-  const postCountEl = document.getElementById('postCount');
-  if (postCountEl) {
-    postCountEl.textContent = extractedPosts.length;
-  }
-}
+// function updateStats() { ... } // REMOVED - Use refreshStats instead
 
 async function refreshStats() {
   try {
-    await syncFromChromeStorage();
-    extractedPosts = await postsDB.getAllPosts();
+    // await syncFromChromeStorage(); // REMOVED
+    // extractedPosts = await postsDB.getAllPosts(); // REMOVED
     const stats = await postsDB.getStats();
-    
+
     const postCountEl = document.getElementById('postCount');
     if (postCountEl) {
       postCountEl.textContent = stats.totalPosts;
     }
-    
+
     if (stats.lastExtraction) {
       const lastExtractionEl = document.getElementById('lastExtraction');
       if (lastExtractionEl) {
         lastExtractionEl.textContent = new Date(stats.lastExtraction).toLocaleString();
       }
     }
-    
+
     console.log(`Stats refreshed: ${stats.totalPosts} posts`);
+    return stats;
   } catch (error) {
     console.error('Error refreshing stats:', error);
+    return { totalPosts: 0 };
   }
 }
 
 // =====================================================
-// SINGLE EXTRACTION
+// REUSABLE EXTRACTION LOGIC (INJECTED INTO PAGE)
+// =====================================================
+
+function defineExtractor() {
+  // --- RING BUFFER IMPLEMENTATION ---
+  class RingBuffer {
+    constructor(capacity) {
+      this.buffer = new Array(capacity);
+      this.capacity = capacity;
+      this.count = 0;
+      this.writePtr = 0;
+    }
+
+    add(item) {
+      this.buffer[this.writePtr] = item;
+      this.writePtr = (this.writePtr + 1) % this.capacity;
+      if (this.count < this.capacity) {
+        this.count++;
+      }
+    }
+
+    isFull() {
+      return this.count === this.capacity;
+    }
+
+    flush() {
+      const items = [];
+      for (let i = 0; i < this.capacity; i++) {
+        if (this.buffer[i]) items.push(this.buffer[i]);
+      }
+
+      // Reset
+      this.buffer = new Array(this.capacity);
+      this.count = 0;
+      this.writePtr = 0;
+
+      return items;
+    }
+  }
+
+  // Global Ring Buffer Instance
+  window.postRingBuffer = new RingBuffer(10); // Size 10 as requested
+
+  // Helper to flush manually
+  window.flushRingBuffer = function () {
+    const items = window.postRingBuffer.flush();
+    if (items.length > 0) {
+      chrome.runtime.sendMessage({ action: 'SAVE_BATCH', posts: items }, (response) => {
+        console.log('Flushed Ring Buffer:', items.length);
+      });
+    }
+    return items.length;
+  };
+
+  window.extractAndSavePosts = function () {
+    return new Promise((resolve) => {
+      // 1. Extract posts
+      const posts = [];
+      const postSelectors = [
+        'li.reusable-search__result-container',
+        '.entity-result',
+        'ul[role="list"] > li'
+      ];
+
+      let postElements = [];
+      for (const selector of postSelectors) {
+        postElements = document.querySelectorAll(selector);
+        if (postElements.length > 0) break;
+      }
+
+      postElements.forEach((postElement) => {
+        try {
+          const data = {
+            extractedAt: new Date().toISOString(),
+            author: '', authorTitle: '', authorUrl: '', postText: '', postUrl: '',
+            timestamp: '', hashtags: []
+          };
+
+          const contentActorElement = postElement.querySelector('.entity-result__content-actor');
+          if (contentActorElement) {
+            const actorText = contentActorElement.textContent.trim();
+            const parts = actorText.split(/[•·|]/);
+            data.author = parts[0]?.trim() || '';
+            data.authorTitle = parts.slice(1).join(' ').trim();
+          }
+
+          const contentSummary = postElement.querySelector('p.entity-result__content-summary');
+          if (contentSummary) {
+            const textParagraph = contentSummary.querySelector('span[aria-hidden="true"]');
+            data.postText = textParagraph ?
+              textParagraph.textContent.trim() : contentSummary.textContent.trim();
+          }
+
+          const postLink = postElement.querySelector('a[href*="/feed/update/"]') ||
+            postElement.querySelector('a[href*="/posts/"]');
+          if (postLink) data.postUrl = postLink.href.split('?')[0];
+
+          const hashtagElements = postElement.querySelectorAll('a[href*="/feed/hashtag/"]');
+          hashtagElements.forEach(tag => {
+            const hashtag = tag.textContent.trim();
+            if (hashtag && !data.hashtags.includes(hashtag)) data.hashtags.push(hashtag);
+          });
+
+          if (data.author) {
+            data.author = window.cleanText ? window.cleanText(data.author) : data.author.trim();
+            data.author = data.author.replace(/Status is (offline|online|reachable|busy)/gi, '').trim();
+          }
+
+          if (data.author || data.postText) {
+            // Clean text fields if cleanText is available
+            if (window.cleanText) {
+              if (data.postText) data.postText = window.cleanText(data.postText);
+              // Use cleanOneLine if available, otherwise fallback to cleanText
+              const cleaner = window.cleanOneLine || window.cleanText;
+
+              if (data.author) data.author = cleaner(data.author);
+              if (data.authorTitle) data.authorTitle = cleaner(data.authorTitle);
+              if (data.timestamp) data.timestamp = cleaner(data.timestamp);
+
+              if (data.likes) data.likes = cleaner(data.likes);
+              if (data.comments) data.comments = cleaner(data.comments);
+              if (data.reposts) data.reposts = cleaner(data.reposts);
+
+              if (data.hashtags && data.hashtags.length > 0) {
+                data.hashtags = data.hashtags.map(t => cleaner(t));
+              }
+            }
+
+            // Add to Ring Buffer instead of local array
+            window.postRingBuffer.add(data);
+            // We push to posts just to report "new" count to the loop logic, 
+            // even though they are buffered.
+            posts.push(data);
+
+            // Check flush
+            if (window.postRingBuffer.isFull()) {
+              const batch = window.postRingBuffer.flush();
+              chrome.runtime.sendMessage({ action: 'SAVE_BATCH', posts: batch });
+            }
+          }
+        } catch (error) {
+          console.error('Error extracting post:', error);
+        }
+      });
+
+      resolve({ newCount: posts.length });
+    });
+  };
+}
+
+// =====================================================
+// SINGLE EXTRACT
 // =====================================================
 
 async function extractPosts() {
   showStatus('Extracting posts from page...', 'info');
   showProgress(true);
-  
+
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    
+
+    // Inject the definition 
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: defineExtractor
+    });
+
+    // Call the injected function
     const results = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      func: extractAndSavePosts
+      func: () => window.extractAndSavePosts()
     });
-    
+
     showProgress(false);
-    
+
     if (results && results[0] && results[0].result) {
       const result = results[0].result;
       console.log('Extraction result:', result);
-      
-      await refreshStats();
-      
-      showStatus(`✅ Extracted ${result.newCount} new posts! (${result.duplicateCount} duplicates) Total: ${extractedPosts.length}`, 'success');
+
+      const stats = await refreshStats();
+
+      showStatus(`✅ Extracted ${result.newCount} new posts! (${result.duplicateCount} duplicates) Total: ${stats.totalPosts}`, 'success');
     } else {
       showStatus('❌ No posts found. Make sure you\'re on the saved posts page.', 'error');
     }
@@ -187,6 +325,74 @@ async function extractPosts() {
 }
 
 // =====================================================
+// VISIBLE EXTRACT & SCROLL LOOP (NEW)
+// =====================================================
+
+async function extractAndScrollLoop() {
+  const btn = document.getElementById('extractScrollBtn');
+  const isLooping = btn.dataset.looping === 'true';
+
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+
+  if (isLooping) {
+    // STOPPING
+    btn.dataset.looping = 'false';
+    btn.innerHTML = '🔄 Extract Visible & Scroll';
+    btn.classList.remove('button-danger');
+    btn.classList.add('button-primary');
+    showStatus('🛑 Stopping loop...', 'warning');
+
+    if (tab) {
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: () => {
+          if (window.linkedInScrollState) window.linkedInScrollState.shouldStop = true;
+          window.isLoopActive = false;
+          if (window.flushRingBuffer) window.flushRingBuffer();
+        }
+      });
+    }
+    return;
+  }
+
+  // STARTING
+  btn.dataset.looping = 'true';
+  btn.innerHTML = '🛑 Stop Extraction Loop';
+  btn.classList.remove('button-primary');
+  btn.classList.add('button-danger');
+  showStatus('🔄 Starting extraction loop...', 'info');
+  showProgress(true);
+
+  if (tab) {
+    // 1. Inject Extractor
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: defineExtractor
+    });
+
+    // 2. Start Loop
+    chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: async () => {
+        window.isLoopActive = true;
+        while (window.isLoopActive) {
+          const res = await window.extractAndSavePosts();
+          console.log(`Loop: Processed ${res.newCount} visible posts.`);
+          window.scrollBy(0, window.innerHeight);
+          await new Promise(r => setTimeout(r, 3000));
+        }
+      }
+    });
+  }
+}
+
+
+
+// =====================================================
+// SINGLE EXTRACT (INJECTED INTO PAGE) -> MOVED TO defineExtractor
+// =====================================================
+
+// =====================================================
 // AUTO-SCROLL EXTRACTION WITH SOFT REFRESH
 // =====================================================
 
@@ -195,48 +401,46 @@ async function autoScrollAndExtract() {
     showStatus('Already extracting...', 'info');
     return;
   }
-  
+
   isExtracting = true;
   showStatus('Auto-scrolling and extracting...', 'info');
   showProgress(true);
-  
+
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    
+
     // Set flag for auto-resume
-    await chrome.storage.local.set({ 
-      autoExtractActive: true,
-      autoExtractTabId: tab.id 
-    });
-    
+    await postsDB.setMetadata('autoExtractActive', true);
+    await postsDB.setMetadata('autoExtractTabId', tab.id);
+
     try {
       await postsDB.startNewSession();
       await postsDB.logInfo('Auto-scroll extraction started (Soft Refresh Mode)', { tabId: tab.id, url: tab.url });
     } catch (logError) {
       console.warn('Logging failed (non-critical):', logError);
     }
-    
+
     // Inject floating controls
     await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: injectFloatingControls
     });
-    
+
     // Run extraction with soft refresh
     const results = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: autoScrollAndExtractWithSoftRefresh
     });
-    
+
     isExtracting = false;
     showProgress(false);
-    
-    await chrome.storage.local.set({ autoExtractActive: false });
-    await refreshStats();
-    
+
+    await postsDB.setMetadata('autoExtractActive', false);
+    const stats = await refreshStats();
+
     if (results && results[0] && results[0].result) {
       const result = results[0].result;
-      
+
       try {
         await postsDB.logExtraction('Extraction completed (Soft Refresh)', {
           newPosts: result.newCount,
@@ -246,55 +450,55 @@ async function autoScrollAndExtract() {
       } catch (logError) {
         console.warn('Logging failed (non-critical):', logError);
       }
-      
-      showStatus(`✅ Done! ${result.newCount} new posts. Total: ${extractedPosts.length} (${result.refreshCount} refreshes)`, 'success');
+
+      showStatus(`✅ Done! ${result.newCount} new posts. Total: ${stats.totalPosts} (${result.refreshCount} refreshes)`, 'success');
     } else {
-      showStatus(`✅ Done! Total: ${extractedPosts.length} posts`, 'success');
+      showStatus(`✅ Done! Total: ${stats.totalPosts} posts`, 'success');
     }
   } catch (error) {
     isExtracting = false;
     showProgress(false);
-    
-    await refreshStats();
-    
+
+    const stats = await refreshStats();
+
     console.error('Auto-scroll error:', error);
-    
+
     // Handle page crash
-    if (error.message.includes('Frame with ID') || 
-        error.message.includes('removed') ||
-        error.message.includes('No frame') ||
-        error.message.includes('target closed') ||
-        error.message.includes('Receiving end does not exist')) {
-      
+    if (error.message.includes('Frame with ID') ||
+      error.message.includes('removed') ||
+      error.message.includes('No frame') ||
+      error.message.includes('target closed') ||
+      error.message.includes('Receiving end does not exist')) {
+
       try {
         await postsDB.logCrash('Page crashed during extraction', {
           errorMessage: error.message,
-          postCount: extractedPosts.length
+          postCount: stats.totalPosts
         });
       } catch (logError) {
         console.warn('Crash logging failed (non-critical):', logError);
       }
-      
-      showStatus(`🔄 Page crashed. Reloading to continue... (${extractedPosts.length} saved)`, 'info');
-      
+
+      showStatus(`🔄 Page crashed. Reloading to continue... (${stats.totalPosts} saved)`, 'info');
+
       try {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         if (tab && tab.url.includes('linkedin.com/my-items/saved-posts')) {
-          await chrome.storage.local.set({ autoExtractActive: true });
-          
+          await postsDB.setMetadata('autoExtractActive', true);
+
           try {
             await postsDB.logReload('Auto-reload after crash', {
-              postsSaved: extractedPosts.length
+              postsSaved: stats.totalPosts
             });
           } catch (logError) {
             console.warn('Reload logging failed (non-critical):', logError);
           }
-          
+
           chrome.tabs.reload(tab.id);
         }
       } catch (reloadError) {
         console.error('Could not auto-reload:', reloadError);
-        showStatus(`⚠️ ${extractedPosts.length} posts saved. Please reload page manually.`, 'info');
+        showStatus(`⚠️ ${stats.totalPosts} posts saved. Please reload page manually.`, 'info');
       }
     } else {
       try {
@@ -309,14 +513,14 @@ async function autoScrollAndExtract() {
 
 async function checkAutoResume() {
   try {
-    const result = await chrome.storage.local.get(['autoExtractActive', 'linkedinPosts']);
-    
-    if (result.autoExtractActive) {
-      const postCount = (result.linkedinPosts || []).length;
-      console.log(`Auto-resume: Found ${postCount} posts, continuing extraction...`);
-      
-      showStatus(`🔄 Resuming extraction... (${postCount} posts saved)`, 'info');
-      
+    const autoExtractActive = await postsDB.getMetadata('autoExtractActive');
+
+    if (autoExtractActive) {
+      const stats = await postsDB.getStats();
+      console.log(`Auto-resume: Found ${stats.totalPosts} posts, continuing extraction...`);
+
+      showStatus(`🔄 Resuming extraction... (${stats.totalPosts} posts saved)`, 'info');
+
       setTimeout(() => {
         autoScrollAndExtract();
       }, 2000);
@@ -368,6 +572,10 @@ async function logMemoryUsage(context = 'periodic') {
 // EXPORT FUNCTIONS
 // =====================================================
 
+// =====================================================
+// EXPORT FUNCTIONS (CHUNKED FOR MEMORY EFFICIENCY)
+// =====================================================
+
 function extractUrlsFromText(text) {
   if (!text || typeof text !== 'string') return [];
   const urlPattern = /(?:https?:\/\/|www\.)[^\s<>"')\]]+/gi;
@@ -376,107 +584,250 @@ function extractUrlsFromText(text) {
 }
 
 async function exportToJSON() {
-  if (extractedPosts.length === 0) {
+  const totalPosts = await postsDB.getPostsCount();
+
+  if (totalPosts === 0) {
     showStatus('No posts to export', 'error');
     return;
   }
 
-  const postsWithUrls = extractedPosts.map(post => ({
-    ...post,
-    urlsInPost: post.urlsInPost || extractUrlsFromText(post.postText || post.text)
-  }));
+  showStatus(`Preparing JSON export for ${totalPosts} posts...`, 'info');
+  showProgress(true);
 
-  const dataStr = JSON.stringify(postsWithUrls, null, 2);
-  const blob = new Blob([dataStr], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  
-  await chrome.downloads.download({
-    url: url,
-    filename: `linkedin_posts_${new Date().toISOString().split('T')[0]}.json`,
-    saveAs: true
-  });
-  
-  showStatus('✅ Exported as JSON', 'success');
+  try {
+    const CHUNK_SIZE = 500;
+    const chunks = [];
+
+    // Start JSON array
+    chunks.push('[');
+
+    let offset = 0;
+    let firstBatch = true;
+
+    while (offset < totalPosts) {
+      const posts = await postsDB.getPostsPaginated(offset, CHUNK_SIZE);
+
+      if (posts.length === 0) break;
+
+      // Process batch
+      const processedBatch = posts.map(post => {
+        const cleanedText = cleanText(post.postText || post.text);
+        let urls = post.urlsInPost;
+        if (!urls || urls.length === 0) {
+          urls = extractUrlsFromText(cleanedText);
+        }
+
+        // Clean URLs too
+        urls = urls.map(u => cleanText(u)).filter(u => u);
+
+        // Use cleanOneLine for single line fields
+        const oneLine = window.cleanOneLine || cleanText;
+
+        return {
+          ...post,
+          author: oneLine(post.author),
+          authorTitle: oneLine(post.authorTitle),
+          postText: cleanedText,
+          urlsInPost: urls,
+          timestamp: oneLine(post.timestamp),
+          likes: oneLine(post.likes),
+          comments: oneLine(post.comments),
+          reposts: oneLine(post.reposts),
+          hashtags: (post.hashtags || []).map(t => oneLine(t)).filter(t => t)
+        };
+      });
+
+      let jsonChunk = JSON.stringify(processedBatch, null, 2);
+
+      // Remove outer brackets [ ... ] to merge
+      jsonChunk = jsonChunk.substring(1, jsonChunk.length - 1);
+
+      if (!firstBatch && jsonChunk.trim().length > 0) {
+        chunks.push(',\n' + jsonChunk);
+      } else {
+        // Add BOM for the first chunk
+        chunks.push('\uFEFF' + jsonChunk);
+        firstBatch = false;
+      }
+
+      offset += CHUNK_SIZE;
+      showStatus(`Exporting... ${Math.min(offset, totalPosts)}/${totalPosts}`, 'info');
+    }
+
+    // End JSON array
+    chunks.push(']');
+
+    const blob = new Blob(chunks, { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+
+    // chrome.downloads might not be available or requires 'downloads' permission
+    // Use anchor tag method which works reliably in popup
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `linkedin_posts_${new Date().toISOString().split('T')[0]}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    showStatus('✅ Exported as JSON', 'success');
+  } catch (error) {
+    console.error('Export error:', error);
+    showStatus('❌ Export failed: ' + error.message, 'error');
+  } finally {
+    showProgress(false);
+  }
 }
 
 async function exportToCSV() {
-  if (extractedPosts.length === 0) {
+  const totalPosts = await postsDB.getPostsCount();
+
+  if (totalPosts === 0) {
     showStatus('No posts to export', 'error');
     return;
   }
 
-  const headers = ['Author', 'Title', 'Post Text', 'Post URL', 'Timestamp', 'URLs in Post', 'Hashtags'];
-  const rows = extractedPosts.map(post => {
-    const urls = post.urlsInPost || extractUrlsFromText(post.postText || post.text);
-    return [
-      post.author || '',
-      post.authorTitle || '',
-      (post.postText || post.text || '').replace(/"/g, '""'),
-      post.postUrl || '',
-      post.timestamp || post.extractedAt || '',
-      urls.join('; '),
-      (post.hashtags || []).join('; ')
-    ];
-  });
+  showStatus(`Preparing CSV export for ${totalPosts} posts...`, 'info');
+  showProgress(true);
 
-  const csv = [
-    headers.join(','),
-    ...rows.map(row => row.map(cell => `"${cell}"`).join(','))
-  ].join('\n');
+  try {
+    const headers = ['Author', 'Title', 'Post Text', 'Post URL', 'Timestamp', 'URLs in Post', 'Hashtags'];
+    // PREPEND BOM FOR EXCEL UTF-8 COMPATIBILITY
+    const chunks = ['\uFEFF' + headers.join(',') + '\n'];
 
-  const blob = new Blob([csv], { type: 'text/csv' });
-  const url = URL.createObjectURL(blob);
-  
-  await chrome.downloads.download({
-    url: url,
-    filename: `linkedin_posts_${new Date().toISOString().split('T')[0]}.csv`,
-    saveAs: true
-  });
-  
-  showStatus('✅ Exported as CSV', 'success');
+    const CHUNK_SIZE = 500;
+    let offset = 0;
+
+    while (offset < totalPosts) {
+      const posts = await postsDB.getPostsPaginated(offset, CHUNK_SIZE);
+      if (posts.length === 0) break;
+
+      const rows = posts.map(post => {
+        const cleanedText = cleanText(post.postText || post.text);
+        let urls = post.urlsInPost;
+        if (!urls || urls.length === 0) {
+          urls = extractUrlsFromText(cleanedText);
+        }
+        urls = urls.map(u => cleanText(u)).filter(u => u);
+
+        const oneLine = window.cleanOneLine || cleanText;
+
+        return [
+          oneLine(post.author),
+          oneLine(post.authorTitle),
+          (cleanedText || '').replace(/"/g, '""'),
+          post.postUrl || '',
+          oneLine(post.timestamp || post.extractedAt),
+          urls.join('; '),
+          (post.hashtags || []).map(t => oneLine(t)).filter(t => t).join('; ')
+        ];
+      });
+
+      const chunkCsv = rows.map(row => row.map(cell => `"${cell}"`).join(',')).join('\n') + '\n';
+      chunks.push(chunkCsv);
+
+      offset += CHUNK_SIZE;
+      showStatus(`Exporting... ${Math.min(offset, totalPosts)}/${totalPosts}`, 'info');
+    }
+
+    const blob = new Blob(chunks, { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+
+    // Use anchor tag method
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `linkedin_posts_${new Date().toISOString().split('T')[0]}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    showStatus('✅ Exported as CSV', 'success');
+  } catch (error) {
+    console.error('Export error:', error);
+    showStatus('❌ Export failed: ' + error.message, 'error');
+  } finally {
+    showProgress(false);
+  }
 }
 
 async function exportToMarkdown() {
-  if (extractedPosts.length === 0) {
+  const totalPosts = await postsDB.getPostsCount();
+
+  if (totalPosts === 0) {
     showStatus('No posts to export', 'error');
     return;
   }
 
-  let markdown = `# LinkedIn Saved Posts Export\n\nExported: ${new Date().toLocaleString()}\nTotal Posts: ${extractedPosts.length}\n\n---\n\n`;
+  showStatus(`Preparing Markdown export for ${totalPosts} posts...`, 'info');
+  showProgress(true);
 
-  extractedPosts.forEach((post, index) => {
-    const urls = post.urlsInPost || extractUrlsFromText(post.postText || post.text);
-    
-    markdown += `## Post ${index + 1}\n\n`;
-    
-    if (post.author) markdown += `**Author:** ${post.author}\n`;
-    if (post.authorTitle) markdown += `**Title:** ${post.authorTitle}\n`;
-    if (post.postUrl) markdown += `**Post URL:** [View on LinkedIn](${post.postUrl})\n`;
-    if (post.timestamp || post.extractedAt) markdown += `**Timestamp:** ${post.timestamp || post.extractedAt}\n`;
-    
-    markdown += `\n**Content:**\n\n${post.postText || post.text || 'No content'}\n\n`;
-    
-    if (urls.length > 0) {
-      markdown += `**URLs in Post:**\n${urls.map(url => `- ${url}`).join('\n')}\n\n`;
-    }
-    
-    if (post.hashtags && post.hashtags.length > 0) {
-      markdown += `**Hashtags:** ${post.hashtags.join(', ')}\n\n`;
-    }
-    
-    markdown += `---\n\n`;
-  });
+  try {
+    const CHUNK_SIZE = 500;
+    const chunks = [`# LinkedIn Saved Posts Export\n\nExported: ${new Date().toLocaleString()}\nTotal Posts: ${totalPosts}\n\n---\n\n`];
 
-  const blob = new Blob([markdown], { type: 'text/markdown' });
-  const url = URL.createObjectURL(blob);
-  
-  await chrome.downloads.download({
-    url: url,
-    filename: `linkedin_posts_${new Date().toISOString().split('T')[0]}.md`,
-    saveAs: true
-  });
-  
-  showStatus('✅ Exported as Markdown', 'success');
+    let offset = 0;
+    let globalIndex = 0;
+
+    while (offset < totalPosts) {
+      const posts = await postsDB.getPostsPaginated(offset, CHUNK_SIZE);
+      if (posts.length === 0) break;
+
+      let chunkMd = '';
+      posts.forEach((post) => {
+        globalIndex++;
+        const cleanedText = cleanText(post.postText || post.text);
+        let urls = post.urlsInPost;
+        if (!urls || urls.length === 0) {
+          urls = extractUrlsFromText(cleanedText);
+        }
+        urls = urls.map(u => cleanText(u)).filter(u => u);
+
+        chunkMd += `## Post ${globalIndex}\n\n`;
+
+        if (post.author) chunkMd += `**Author:** ${cleanOneLine(post.author)}\n`;
+        if (post.authorTitle) chunkMd += `**Title:** ${cleanOneLine(post.authorTitle)}\n`;
+        if (post.postUrl) chunkMd += `**Post URL:** [View on LinkedIn](${post.postUrl})\n`;
+        if (post.timestamp || post.extractedAt) chunkMd += `**Timestamp:** ${cleanOneLine(post.timestamp || post.extractedAt)}\n`;
+
+        chunkMd += `\n**Content:**\n\n${cleanedText || 'No content'}\n\n`;
+
+        if (urls.length > 0) {
+          chunkMd += `**URLs in Post:**\n${urls.map(url => `- ${url}`).join('\n')}\n\n`;
+        }
+
+        if (post.hashtags && post.hashtags.length > 0) {
+          chunkMd += `**Hashtags:** ${post.hashtags.map(t => cleanOneLine(t)).join(', ')}\n\n`;
+        }
+
+        chunkMd += `---\n\n`;
+      });
+
+      chunks.push(chunkMd);
+
+      offset += CHUNK_SIZE;
+      showStatus(`Exporting... ${Math.min(offset, totalPosts)}/${totalPosts}`, 'info');
+    }
+
+    const blob = new Blob(chunks, { type: 'text/markdown' });
+    const url = URL.createObjectURL(blob);
+
+    // Use anchor tag method
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `linkedin_posts_${new Date().toISOString().split('T')[0]}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    showStatus('✅ Exported as Markdown', 'success');
+  } catch (error) {
+    console.error('Export error:', error);
+    showStatus('❌ Export failed: ' + error.message, 'error');
+  } finally {
+    showProgress(false);
+  }
 }
 
 // =====================================================
@@ -490,11 +841,11 @@ async function clearAllData() {
 
   try {
     await postsDB.clearAllPosts();
-    await chrome.storage.local.remove(['linkedinPosts', 'lastExtraction', 'autoExtractActive']);
-    
-    extractedPosts = [];
-    updateStats();
-    
+    // await chrome.storage.local.remove(['linkedinPosts', 'lastExtraction', 'autoExtractActive']); // REMOVED
+
+    // extractedPosts = []; // REMOVED
+    await refreshStats();
+
     showStatus('✅ All data cleared', 'success');
   } catch (error) {
     console.error('Error clearing data:', error);
@@ -509,10 +860,10 @@ async function clearAllData() {
 async function updateLogStats() {
   try {
     const stats = await postsDB.getLogStats(24);
-    
+
     const errorCount = document.getElementById('errorCount');
     const crashCount = document.getElementById('crashCount');
-    
+
     if (errorCount) errorCount.textContent = stats.errors || 0;
     if (crashCount) crashCount.textContent = stats.crashes || 0;
   } catch (error) {
@@ -526,9 +877,9 @@ async function toggleLogsPanel() {
     console.log('Logs panel not available in this UI version');
     return;
   }
-  
+
   const isVisible = panel.classList.contains('show');
-  
+
   if (isVisible) {
     panel.classList.remove('show');
   } else {
@@ -543,17 +894,17 @@ async function displayLogs(filter = 'all') {
     console.log('Logs list not available in this UI version');
     return;
   }
-  
+
   try {
-    const logs = filter === 'all' 
+    const logs = filter === 'all'
       ? await postsDB.getLogs({ limit: 100 })
       : await postsDB.getLogs({ type: filter, limit: 100 });
-    
+
     if (logs.length === 0) {
       logsList.innerHTML = '<div class="log-item">No logs found</div>';
       return;
     }
-    
+
     logsList.innerHTML = logs.map(log => `
       <div class="log-item log-${log.type}">
         <div class="log-header">
@@ -577,23 +928,23 @@ async function exportLogs() {
   const dataStr = JSON.stringify(logs, null, 2);
   const blob = new Blob([dataStr], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
-  
+
   await chrome.downloads.download({
     url: url,
     filename: `linkedin_exporter_logs_${new Date().toISOString().split('T')[0]}.json`,
     saveAs: true
   });
-  
+
   showStatus('✅ Logs exported', 'success');
 }
 
 async function clearLogs() {
   if (!confirm('Clear all logs?')) return;
-  
+
   await postsDB.clearAllLogs();
   await displayLogs('all');
   await updateLogStats();
-  
+
   showStatus('✅ Logs cleared', 'success');
 }
 
@@ -604,7 +955,7 @@ async function clearLogs() {
 function injectFloatingControls() {
   const existing = document.getElementById('linkedin-scroll-controls');
   if (existing) existing.remove();
-  
+
   const controls = document.createElement('div');
   controls.id = 'linkedin-scroll-controls';
   controls.innerHTML = `
@@ -678,14 +1029,14 @@ function injectFloatingControls() {
       </div>
     </div>
   `;
-  
+
   document.body.appendChild(controls);
-  
+
   window.linkedInScrollState = { isPaused: false, shouldStop: false };
-  
-  document.getElementById('scrollPauseBtn').addEventListener('click', function() {
+
+  document.getElementById('scrollPauseBtn').addEventListener('click', function () {
     window.linkedInScrollState.isPaused = !window.linkedInScrollState.isPaused;
-    
+
     if (window.linkedInScrollState.isPaused) {
       this.textContent = '▶️ Resume';
       this.classList.replace('pause', 'resume');
@@ -700,15 +1051,15 @@ function injectFloatingControls() {
       document.getElementById('scrollStatus').style.color = '#1976d2';
     }
   });
-  
-  document.getElementById('scrollStopBtn').addEventListener('click', function() {
+
+  document.getElementById('scrollStopBtn').addEventListener('click', function () {
     window.linkedInScrollState.shouldStop = true;
     document.getElementById('scrollStatus').textContent = '⏹️ Stopping...';
     document.getElementById('scrollStatus').style.background = '#ffebee';
     document.getElementById('scrollStatus').style.color = '#c62828';
     document.getElementById('scrollPauseBtn').disabled = true;
     this.disabled = true;
-    chrome.storage.local.set({ autoExtractActive: false });
+    chrome.runtime.sendMessage({ action: 'SET_METADATA', key: 'autoExtractActive', value: false });
   });
 }
 
@@ -716,311 +1067,83 @@ function injectFloatingControls() {
 // SINGLE EXTRACT (INJECTED INTO PAGE)
 // =====================================================
 
-function extractAndSavePosts() {
-  return new Promise((resolve) => {
-    chrome.storage.local.get(['linkedinPosts'], (result) => {
-      const existingPosts = result.linkedinPosts || [];
-      const existingKeys = new Set(existingPosts.map(p => 
-        `${p.postUrl || ''}|${p.author || ''}|${(p.postText || '').substring(0, 100)}`
-      ));
-      
-      const posts = [];
-      const postSelectors = [
-        'li.reusable-search__result-container', 
-        '.entity-result', 
-        'ul[role="list"] > li'
-      ];
-      
-      let postElements = [];
-      for (const selector of postSelectors) {
-        postElements = document.querySelectorAll(selector);
-        if (postElements.length > 0) {
-          console.log(`Found ${postElements.length} posts using: ${selector}`);
-          break;
-        }
-      }
-
-      postElements.forEach((postElement, index) => {
-        try {
-          const data = {
-            extractedAt: new Date().toISOString(),
-            author: '',
-            authorTitle: '',
-            authorUrl: '',
-            postText: '',
-            postUrl: '',
-            timestamp: '',
-            hashtags: []
-          };
-
-          const contentActorElement = postElement.querySelector('.entity-result__content-actor');
-          if (contentActorElement) {
-            const actorText = contentActorElement.textContent.trim();
-            const parts = actorText.split(/[•·|]/);
-            data.author = parts[0]?.trim() || '';
-            data.authorTitle = parts.slice(1).join(' ').trim();
-          }
-
-          const contentSummary = postElement.querySelector('p.entity-result__content-summary');
-          if (contentSummary) {
-            const textParagraph = contentSummary.querySelector('span[aria-hidden="true"]');
-            data.postText = textParagraph ? 
-              textParagraph.textContent.trim() : contentSummary.textContent.trim();
-          }
-
-          const postLink = postElement.querySelector('a[href*="/feed/update/"]') || 
-                          postElement.querySelector('a[href*="/posts/"]');
-          if (postLink) data.postUrl = postLink.href.split('?')[0];
-
-          const hashtagElements = postElement.querySelectorAll('a[href*="/feed/hashtag/"]');
-          hashtagElements.forEach(tag => {
-            const hashtag = tag.textContent.trim();
-            if (hashtag && !data.hashtags.includes(hashtag)) data.hashtags.push(hashtag);
-          });
-
-          if (data.author) {
-            data.author = data.author
-              .replace(/Status is (offline|online|reachable|busy)/gi, '')
-              .replace(/View.*profile/gi, '')
-              .replace(/\s+/g, ' ')
-              .trim();
-          }
-
-          if (data.author || data.postText) {
-            posts.push(data);
-          }
-        } catch (error) {
-          console.error('Error extracting post:', error);
-        }
-      });
-      
-      const newPosts = posts.filter(post => {
-        const key = `${post.postUrl || ''}|${post.author || ''}|${(post.postText || '').substring(0, 100)}`;
-        return !existingKeys.has(key);
-      });
-      
-      const allPosts = [...existingPosts, ...newPosts];
-      
-      chrome.storage.local.set({ 
-        linkedinPosts: allPosts,
-        lastExtraction: new Date().toISOString()
-      }, () => {
-        console.log(`Saved ${allPosts.length} posts (${newPosts.length} new)`);
-        resolve({
-          newCount: newPosts.length,
-          duplicateCount: posts.length - newPosts.length,
-          total: allPosts.length
-        });
-      });
-    });
-  });
-}
+// function extractAndSavePosts() { ... } // REMOVED - Logic moved to defineExtractor
 
 // =====================================================
 // AUTO-SCROLL WITH SOFT REFRESH (INJECTED INTO PAGE)
 // =====================================================
 
 async function autoScrollAndExtractWithSoftRefresh() {
-  const existingPosts = await new Promise((resolve) => {
-    chrome.storage.local.get(['linkedinPosts'], (result) => {
-      resolve(result.linkedinPosts || []);
-    });
-  });
-  
-  const seenKeys = new Set(existingPosts.map(p => 
-    `${p.postUrl || ''}|${p.author || ''}|${(p.postText || '').substring(0, 100)}`
-  ));
-  const allPosts = [...existingPosts];
-  let totalPostsExtracted = existingPosts.length; // Track real total separately
-  
-  // SOFT REFRESH SETTINGS
-  const CLEANUP_EVERY = 250;  // Perform DOM cleanup every 250 posts (LOWERED for better memory management)
-  const KEEP_LAST_N = 50;      // Keep last 50 posts in DOM (LOWERED to save memory)
-  const KEEP_IN_MEMORY = 100;  // Keep last 100 posts in RAM (rest in chrome.storage)
-  const SAVE_CHUNK_SIZE = 150; // Save every 150 posts
-  const EMERGENCY_MEMORY_MB = 600; // Emergency refresh if memory exceeds this (MB) - RAISED to prevent loops
-  const EMERGENCY_COOLDOWN_SCROLLS = 20; // Minimum scrolls between emergency refreshes
-  
-  let totalNew = 0;
-  let scrollAttempts = 0;
-  let refreshCount = 0;
-  let lastSaveCount = totalPostsExtracted;
-  let lastCleanupCount = totalPostsExtracted;
-  let lastEmergencyScroll = -999; // Track last emergency refresh scroll
-  let noNewCount = 0;
-  let sameHeightCount = 0;
-  let lastHeight = 0;
-  const maxNoNew = 15;
-  const maxSameHeight = 20;
-  
-  function updateUI(status, total, newThisScroll, attempts, refreshes = 0) {
+  console.log('🚀 Starting auto-scroll extraction (Batch Mode v3.0)...');
+
+  // State
+  let totalProcessed = 0;
+  // --- RING BUFFER IMPLEMENTATION ---
+  class RingBuffer {
+    constructor(capacity) {
+      this.buffer = new Array(capacity);
+      this.capacity = capacity;
+      this.count = 0;
+      this.writePtr = 0;
+    }
+
+    add(item) {
+      this.buffer[this.writePtr] = item;
+      this.writePtr = (this.writePtr + 1) % this.capacity;
+      if (this.count < this.capacity) {
+        this.count++;
+      }
+    }
+
+    isFull() {
+      return this.count === this.capacity;
+    }
+
+    flush() {
+      const items = [];
+      for (let i = 0; i < this.capacity; i++) {
+        if (this.buffer[i]) items.push(this.buffer[i]);
+      }
+
+      // Reset
+      this.buffer = new Array(this.capacity);
+      this.count = 0;
+      this.writePtr = 0;
+
+      return items;
+    }
+  }
+
+  // State (already initialized above)
+  const BATCH_SIZE = 10;
+  const batchBuffer = new RingBuffer(BATCH_SIZE);
+  const DOM_CLEANUP_THRESHOLD = 50; // AGGRESSIVE CLEANUP (was 200)
+
+  // UI Helper
+  function updateUI(status, total, attempts) {
     const el = id => document.getElementById(id);
     if (el('scrollStatus')) el('scrollStatus').textContent = status;
-    
-    // Get total from chrome.storage since we clear the in-memory array
-    chrome.storage.local.get(['linkedinPosts'], (result) => {
-      const actualTotal = (result.linkedinPosts || []).length;
-      if (el('scrollPostCount')) el('scrollPostCount').textContent = actualTotal;
-    });
-    
-    if (el('scrollNewCount')) el('scrollNewCount').textContent = newThisScroll;
+    if (el('scrollPostCount')) el('scrollPostCount').textContent = total;
     if (el('scrollAttempts')) el('scrollAttempts').textContent = attempts;
-    if (el('scrollRefreshCount')) el('scrollRefreshCount').textContent = refreshes;
     if (el('scrollProgressBar')) el('scrollProgressBar').style.width = '100%';
-    
-    // Update memory indicator
-    if (performance.memory && el('memoryIndicator')) {
-      const memMB = (performance.memory.usedJSHeapSize / 1024 / 1024).toFixed(1);
-      const totalMB = (performance.memory.totalJSHeapSize / 1024 / 1024).toFixed(1);
-      el('memoryIndicator').textContent = `💾 Memory: ${memMB}MB / ${totalMB}MB`;
-    }
   }
-  
-  async function waitWhilePaused() {
-    while (window.linkedInScrollState?.isPaused && !window.linkedInScrollState?.shouldStop) {
-      await new Promise(r => setTimeout(r, 300));
-    }
-  }
-  
-  function savePosts() {
+
+  // Send batch to background DB
+  async function sendBatch(posts) {
+    if (posts.length === 0) return { success: true, addedCount: 0 };
     return new Promise((resolve) => {
-      chrome.storage.local.set({ 
-        linkedinPosts: allPosts,
-        lastExtraction: new Date().toISOString()
-      }, () => {
-        console.log(`💾 Saved ${allPosts.length} posts`);
-        resolve();
+      chrome.runtime.sendMessage({ action: 'SAVE_BATCH', posts: posts }, (response) => {
+        if (chrome.runtime.lastError) {
+          console.error('Runtime error sending batch:', chrome.runtime.lastError);
+          resolve({ success: false, error: chrome.runtime.lastError.message });
+        } else {
+          resolve(response || { success: false, error: 'No response' });
+        }
       });
     });
   }
-  
-  // SOFT REFRESH FUNCTION - The magic happens here!
-  async function performSoftRefresh() {
-    console.log('🔄 Starting soft refresh...');
-    refreshCount++;
-    
-    // Log memory BEFORE cleanup
-    const memBefore = performance.memory ? 
-      (performance.memory.usedJSHeapSize / 1024 / 1024).toFixed(2) : null;
-    
-    // Show refresh indicator
-    const indicator = document.getElementById('refreshIndicator');
-    if (indicator) {
-      indicator.classList.add('show');
-      indicator.textContent = '🔄 Optimizing memory... (scrolling to top)';
-    }
-    
-    // Update URL (like the extension you observed)
-    try {
-      history.replaceState(
-        { extracting: true, cleaned: true },
-        '',
-        '/my-items/saved-posts/linkedin-exporter'
-      );
-    } catch (e) {
-      console.warn('Could not update URL:', e);
-    }
-    
-    // 1. Scroll to top SMOOTHLY (this is what you saw!)
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    
-    // Wait for smooth scroll animation
-    await new Promise(r => setTimeout(r, 1000));
-    
-    // 2. Remove old posts from DOM to free memory
-    const allPostElements = document.querySelectorAll('ul[role="list"] > li');
-    const toRemove = Math.max(0, allPostElements.length - KEEP_LAST_N);
-    
-    for (let i = 0; i < toRemove; i++) {
-      try {
-        allPostElements[i].remove();
-      } catch (e) {
-        // Element already removed or not removable
-      }
-    }
-    
-    console.log(`🗑️ Removed ${toRemove} old posts from DOM (kept ${KEEP_LAST_N})`);
-    
-    // 2.5 CRITICAL: Clear the in-memory array to free RAM!
-    // We only need to track which posts we've seen, not store all the data
-    const currentCount = totalPostsExtracted;
-    
-    // Save everything first
-    await savePosts();
-    
-    // Now clear the array and rebuild just the keys for deduplication
-    // Keep only the last KEEP_IN_MEMORY posts in memory for faster access
-    const recentPosts = allPosts.slice(-KEEP_IN_MEMORY);
-    allPosts.length = 0; // Clear array
-    allPosts.push(...recentPosts); // Keep recent ones only
-    
-    // Update seenKeys to match
-    seenKeys.clear();
-    recentPosts.forEach(p => {
-      const key = `${p.postUrl || ''}|${p.author || ''}|${(p.postText || '').substring(0, 100)}`;
-      seenKeys.add(key);
-    });
-    
-    console.log(`💾 Memory freed by clearing old posts: keeping ${allPosts.length} of ${currentCount} in RAM`);
-    console.log(`💾 ${currentCount - allPosts.length} posts safely stored in chrome.storage`);
-    
-    // Log memory AFTER cleanup
-    const memAfter = performance.memory ? 
-      (performance.memory.usedJSHeapSize / 1024 / 1024).toFixed(2) : null;
-    
-    if (memBefore && memAfter) {
-      const freed = (parseFloat(memBefore) - parseFloat(memAfter)).toFixed(2);
-      console.log(`📉 Memory: ${memBefore}MB → ${memAfter}MB (freed ${freed}MB)`);
-      
-      // Log to IndexedDB
-      try {
-        chrome.storage.local.get(['linkedinPosts'], async (result) => {
-          const posts = result.linkedinPosts || [];
-          await window.postsDB.logPerformance('Soft refresh memory', memAfter, {
-            context: 'soft_refresh',
-            beforeMB: memBefore,
-            afterMB: memAfter,
-            freedMB: freed,
-            postsTotal: currentCount,
-            postsInRAM: allPosts.length,
-            postsCleared: currentCount - allPosts.length,
-            domNodesRemoved: toRemove,
-            refreshNumber: refreshCount
-          });
-        });
-      } catch (error) {
-        console.warn('Could not log memory:', error);
-      }
-    }
-    
-    // Update UI
-    if (indicator) {
-      indicator.textContent = '✅ Memory optimized! Continuing...';
-    }
-    
-    updateUI(`✅ Refreshed (${refreshCount})`, allPosts.length, 0, scrollAttempts, refreshCount);
-    
-    // Longer pause to let browser garbage collect
-    // This gives the browser time to actually free the memory from removed DOM nodes
-    await new Promise(r => setTimeout(r, 1500));
-    
-    // Log memory after cleanup to verify it worked
-    if (memAfter) {
-      const memAfterGC = performance.memory ? 
-        (performance.memory.usedJSHeapSize / 1024 / 1024).toFixed(2) : memAfter;
-      if (memAfterGC !== memAfter) {
-        console.log(`🗑️ After GC: ${memAfterGC}MB (additional ${(parseFloat(memAfter) - parseFloat(memAfterGC)).toFixed(2)}MB freed)`);
-      }
-    }
-    
-    // Hide indicator
-    if (indicator) {
-      setTimeout(() => indicator.classList.remove('show'), 1000);
-    }
-    
-    console.log('✅ Soft refresh complete, continuing extraction...');
-  }
-  
+
+  // Extraction helper
   function extractPostFromElement(postElement) {
     const data = {
       extractedAt: new Date().toISOString(),
@@ -1039,12 +1162,12 @@ async function autoScrollAndExtractWithSoftRefresh() {
     const contentSummary = postElement.querySelector('p.entity-result__content-summary');
     if (contentSummary) {
       const textParagraph = contentSummary.querySelector('span[aria-hidden="true"]');
-      data.postText = textParagraph ? 
+      data.postText = textParagraph ?
         textParagraph.textContent.trim() : contentSummary.textContent.trim();
     }
 
-    const postLink = postElement.querySelector('a[href*="/feed/update/"]') || 
-                    postElement.querySelector('a[href*="/posts/"]');
+    const postLink = postElement.querySelector('a[href*="/feed/update/"]') ||
+      postElement.querySelector('a[href*="/posts/"]');
     if (postLink) data.postUrl = postLink.href.split('?')[0];
 
     const hashtagElements = postElement.querySelectorAll('a[href*="/feed/hashtag/"]');
@@ -1063,104 +1186,127 @@ async function autoScrollAndExtractWithSoftRefresh() {
 
     return data;
   }
-  
-  console.log('🚀 Starting auto-scroll extraction (Soft Refresh Mode)...');
-  console.log(`📊 Starting with ${totalPostsExtracted} existing posts`);
-  console.log(`⚙️ Settings: Cleanup every ${CLEANUP_EVERY} posts (or ${EMERGENCY_MEMORY_MB}MB with ${EMERGENCY_COOLDOWN_SCROLLS}-scroll cooldown), Save every ${SAVE_CHUNK_SIZE} posts`);
-  updateUI('🔄 Starting...', totalPostsExtracted, 0, 0, 0);
-  
-  // Log initial memory usage
-  try {
-    const initialMem = performance.memory ? 
-      (performance.memory.usedJSHeapSize / 1024 / 1024).toFixed(2) : null;
-    if (initialMem) {
-      console.log(`💾 Initial memory: ${initialMem}MB`);
-      chrome.storage.local.get(['linkedinPosts'], async (result) => {
-        await window.postsDB.logPerformance('Extraction started', initialMem, {
-          context: 'extraction_start',
-          usedMB: initialMem,
-          existingPosts: totalPostsExtracted
-        });
-      });
-    }
-  } catch (error) {
-    console.warn('Could not log initial memory:', error);
-  }
-  
+
+  // --- MAIN LOOP ---
+  updateUI('🔄 Starting...', 0, 0);
+
+  // SMART RESUME: Load all existing keys to enable Fast Forward
+  const existingKeys = new Set(await postsDB.getAllPostKeys());
+  console.log(`Smart Resume: Loaded ${existingKeys.size} existing post keys.`);
+
+  // Session temporary cache to avoid immediate duplicates in same scroll
+  const sessionUrlCache = new Set();
+
+  let noNewCount = 0;
+  let sameHeightCount = 0;
+  let lastHeight = 0;
+  let consecutiveFastScrolls = 0;
+
   while (true) {
+    // 1. Check stop conditions
     if (window.linkedInScrollState?.shouldStop) {
-      await savePosts();
-      updateUI(`⏹️ Stopped`, totalPostsExtracted, 0, scrollAttempts, refreshCount);
-      chrome.storage.local.set({ autoExtractActive: false });
+      const remaining = batchBuffer.flush();
+      if (remaining.length > 0) await sendBatch(remaining);
+
+      updateUI('⏹️ Stopped', totalProcessed, scrollAttempts);
+      await new Promise(r => {
+        chrome.runtime.sendMessage({ action: 'SET_METADATA', key: 'autoExtractActive', value: false }, r);
+      });
       break;
     }
-    
-    await waitWhilePaused();
-    scrollAttempts++;
-    
-    // Find post elements
+
+    // Check pause
+    while (window.linkedInScrollState?.isPaused && !window.linkedInScrollState?.shouldStop) {
+      await new Promise(r => setTimeout(r, 500));
+    }
+
+    // 2. Extract visible posts
     const postSelectors = ['li.reusable-search__result-container', '.entity-result', 'ul[role="list"] > li'];
     let postElements = [];
     for (const sel of postSelectors) {
-      postElements = document.querySelectorAll(sel);
-      if (postElements.length > 0) break;
+      const els = document.querySelectorAll(sel);
+      if (els.length > 0) {
+        postElements = Array.from(els);
+        break;
+      }
     }
-    
-    let newThisRound = 0;
-    
-    postElements.forEach((postElement) => {
+
+    let newInThisScroll = 0;
+    let newInGlobalDB = 0;
+
+    for (const el of postElements) {
       try {
-        const data = extractPostFromElement(postElement);
-        
-        if (data.author || data.postText) {
-          const key = `${data.postUrl || ''}|${data.author || ''}|${(data.postText || '').substring(0, 100)}`;
-          if (!seenKeys.has(key)) {
-            seenKeys.add(key);
-            allPosts.push(data);
-            totalPostsExtracted++; // Increment total counter
-            newThisRound++;
-            totalNew++;
+        const data = extractPostFromElement(el);
+        // Basic valid check
+        if (data.postUrl || (data.author && data.postText)) {
+          // Dedupe against local session cache (lightweight)
+          if (data.postUrl && sessionUrlCache.has(data.postUrl)) continue;
+          if (data.postUrl) sessionUrlCache.add(data.postUrl);
+
+          // Check Global DB for Smart Resume
+          const isGlobalDuplicate = data.postUrl && existingKeys.has(data.postUrl);
+          if (!isGlobalDuplicate) {
+            newInGlobalDB++;
+            // Add new key to known set so we don't count it as new again if we see it
+            if (data.postUrl) existingKeys.add(data.postUrl);
+          }
+
+          // Add to Ring Buffer
+          batchBuffer.add(data);
+          newInThisScroll++;
+          totalProcessed++;
+
+          // If full, flush immediately
+          if (batchBuffer.isFull()) {
+            const batchToSend = batchBuffer.flush();
+            const res = await sendBatch(batchToSend);
+            if (res.success) {
+              console.log(`Saved batch of ${batchToSend.length} posts from Ring Buffer`);
+            } else {
+              console.warn('Failed to save batch', res.error);
+            }
           }
         }
-      } catch (error) {
-        console.error('Error:', error);
-      }
-    });
-    
-    // EMERGENCY: Check if memory is critically high (regardless of post count)
-    // But only if we haven't done an emergency refresh recently (cooldown)
-    let needsEmergencyRefresh = false;
-    if (performance.memory) {
-      const currentMemoryMB = performance.memory.usedJSHeapSize / 1024 / 1024;
-      const scrollsSinceLastEmergency = scrollAttempts - lastEmergencyScroll;
-      
-      if (currentMemoryMB > EMERGENCY_MEMORY_MB && scrollsSinceLastEmergency >= EMERGENCY_COOLDOWN_SCROLLS) {
-        console.warn(`⚠️ EMERGENCY: Memory at ${currentMemoryMB.toFixed(1)}MB, triggering refresh!`);
-        needsEmergencyRefresh = true;
-        lastEmergencyScroll = scrollAttempts; // Record this emergency refresh
-      } else if (currentMemoryMB > EMERGENCY_MEMORY_MB) {
-        console.log(`⏳ High memory (${currentMemoryMB.toFixed(1)}MB) but in cooldown (${scrollsSinceLastEmergency}/${EMERGENCY_COOLDOWN_SCROLLS} scrolls)`);
+      } catch (e) {
+        console.error('Extract error:', e);
       }
     }
-    
-    // Check if it's time for SOFT REFRESH (post count OR emergency memory)
-    if (needsEmergencyRefresh) {
-      // Emergency refresh - don't update lastCleanupCount to allow normal refresh to still happen
-      updateUI(`⚠️ Emergency refresh (high memory)`, totalPostsExtracted, newThisRound, scrollAttempts, refreshCount);
-      await performSoftRefresh();
-      // Don't update lastCleanupCount here - let normal cleanup happen based on post count
-    } else if (totalPostsExtracted - lastCleanupCount >= CLEANUP_EVERY) {
-      // Normal scheduled refresh
-      await performSoftRefresh();
-      lastCleanupCount = totalPostsExtracted;
-      lastSaveCount = totalPostsExtracted;
+
+    // 4. Update UI & Determine Speed
+    scrollAttempts++;
+
+    let statusMsg = `🔄 Scrolling... (${scrollAttempts})`;
+    let scrollDelay = 3000; // Default slow speed
+
+    if (newInGlobalDB === 0 && newInThisScroll > 0) {
+      // We found posts, but they are ALL already in DB -> FAST FORWARD
+      scrollDelay = 500;
+      consecutiveFastScrolls++;
+      statusMsg = `⏩ Fast Forwarding... (${consecutiveFastScrolls})`;
+    } else if (newInThisScroll > 0) {
+      // We found NEW posts -> Slow down to ensure capture
+      scrollDelay = 3000;
+      consecutiveFastScrolls = 0;
+      statusMsg = `📸 Extracting... (${newInGlobalDB} new)`;
+    } else {
+      // No posts found at all (end of list or loading)
+      scrollDelay = 2000;
     }
-    // Otherwise, just regular save
-    else if (totalPostsExtracted - lastSaveCount >= SAVE_CHUNK_SIZE) {
-      await savePosts();
-      lastSaveCount = totalPostsExtracted;
+
+    updateUI(statusMsg, totalProcessed, scrollAttempts);
+
+    // 5. DOM Cleanup (Prevent Memory Leak)
+    if (postElements.length > DOM_CLEANUP_THRESHOLD) {
+      const toRemove = postElements.length - 20; // Keep last 20 (ACTION: Aggressive Cleanup)
+      for (let i = 0; i < toRemove; i++) {
+        if (postElements[i] && postElements[i].parentNode) {
+          postElements[i].parentNode.removeChild(postElements[i]);
+        }
+      }
+      console.log(`🧹 Cleaned up ${toRemove} DOM elements (Kept 20)`);
     }
-    
+
+    // 6. Scroll & Wait
     const currentHeight = document.body.scrollHeight;
     if (currentHeight === lastHeight) {
       sameHeightCount++;
@@ -1168,103 +1314,37 @@ async function autoScrollAndExtractWithSoftRefresh() {
       sameHeightCount = 0;
       lastHeight = currentHeight;
     }
-    
-    console.log(`Scroll ${scrollAttempts}: +${newThisRound} new, total ${totalPostsExtracted}, height: ${currentHeight}`);
-    updateUI(`🔄 Scrolling... (${scrollAttempts})`, totalPostsExtracted, newThisRound, scrollAttempts, refreshCount);
-    
-    // Periodic memory logging (every 20 scrolls)
-    if (scrollAttempts % 20 === 0) {
-      try {
-        const currentMem = performance.memory ? 
-          (performance.memory.usedJSHeapSize / 1024 / 1024).toFixed(2) : null;
-        if (currentMem) {
-          console.log(`💾 Memory check (scroll ${scrollAttempts}): ${currentMem}MB`);
-          chrome.storage.local.get(['linkedinPosts'], async (result) => {
-            await window.postsDB.logPerformance('Periodic memory check', currentMem, {
-              context: 'periodic_check',
-              usedMB: currentMem,
-              scrollAttempt: scrollAttempts,
-              postsExtracted: allPosts.length,
-              refreshesSoFar: refreshCount
-            });
-          });
-        }
-      } catch (error) {
-        // Non-critical, continue extraction
-      }
-    }
-    
-    if (newThisRound === 0) noNewCount++;
+
+    if (newInThisScroll === 0) noNewCount++;
     else noNewCount = 0;
-    
-    // Check for completion
-    if (noNewCount >= maxNoNew && sameHeightCount >= maxSameHeight) {
-      await savePosts();
-      
-      // Log final memory usage
-      try {
-        const finalMem = performance.memory ? 
-          (performance.memory.usedJSHeapSize / 1024 / 1024).toFixed(2) : null;
-        if (finalMem) {
-          console.log(`💾 Final memory: ${finalMem}MB`);
-          chrome.storage.local.get(['linkedinPosts'], async (result) => {
-            await window.postsDB.logPerformance('Extraction completed', finalMem, {
-              context: 'extraction_complete',
-              usedMB: finalMem,
-              totalPosts: totalPostsExtracted,
-              totalRefreshes: refreshCount,
-              totalScrolls: scrollAttempts
-            });
-          });
-        }
-      } catch (error) {
-        console.warn('Could not log final memory:', error);
-      }
-      
-      updateUI('✅ Complete!', totalPostsExtracted, 0, scrollAttempts, refreshCount);
-      chrome.storage.local.set({ autoExtractActive: false });
-      
-      setTimeout(() => {
-        const ctrl = document.getElementById('linkedin-scroll-controls');
-        if (ctrl) {
-          const status = ctrl.querySelector('.scroll-status');
-          if (status) {
-            status.textContent = `✅ Done! ${totalPostsExtracted} posts (${refreshCount} refreshes)`;
-            status.style.background = '#c8e6c9';
-            status.style.color = '#2e7d32';
-          }
-        }
-      }, 1000);
-      
+
+    // Termination check
+    if (noNewCount >= 10 && sameHeightCount >= 10) {
+      // Send any remainder
+      const finalBatch = batchBuffer.flush();
+      if (finalBatch.length > 0) await sendBatch(finalBatch);
+
+      updateUI('✅ Complete!', totalProcessed, scrollAttempts);
+      await new Promise(r => {
+        chrome.runtime.sendMessage({ action: 'SET_METADATA', key: 'autoExtractActive', value: false }, r);
+      });
       break;
     }
-    
-    // Scroll down
+
     window.scrollTo(0, document.body.scrollHeight);
-    
-    const main = document.querySelector('main');
-    if (main) main.scrollTop = main.scrollHeight;
-    
-    const scaffoldMain = document.querySelector('.scaffold-layout__main');
-    if (scaffoldMain) scaffoldMain.scrollTop = scaffoldMain.scrollHeight;
-    
-    // Click "Show more" buttons
+
+    // Click "show more" if exists
     const buttons = document.querySelectorAll('button');
     for (const btn of buttons) {
-      const text = btn.textContent.toLowerCase();
-      if (text.includes('show more') || text.includes('see more')) {
-        btn.click();
-      }
+      if (btn.innerText.toLowerCase().includes('show more')) btn.click();
     }
-    
-    await new Promise(r => setTimeout(r, 2000));
+
+    await new Promise(r => setTimeout(r, scrollDelay));
   }
-  
-  await savePosts();
-  
-  return {
-    newCount: totalNew,
-    total: totalPostsExtracted,
-    refreshCount: refreshCount
-  };
+
+  // Final save
+  const finalBatch = batchBuffer.flush();
+  if (finalBatch.length > 0) await sendBatch(finalBatch);
+
+  return { newCount: totalProcessed, total: totalProcessed };
 }
