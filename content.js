@@ -563,11 +563,14 @@ async function extractAndScrollLoop() {
       // 1. Extract
       extractPosts(); // Use existing local function
 
-      // 2. Scroll
+      // 2. Cleanup DOM (New)
+      cleanupDOM();
+
+      // 3. Scroll
       window.scrollBy(0, window.innerHeight);
 
-      // 3. Wait
-      await sleep(3000);
+      // 4. Wait (Increased to 8s as requested)
+      await sleep(8000);
     }
   } catch (e) {
     console.error(e);
@@ -577,6 +580,42 @@ async function extractAndScrollLoop() {
     window.isLoopActive = false;
     btn.textContent = '🔄 Extract & Scroll Loop';
     btn.classList.remove('danger');
+  }
+}
+
+function cleanupDOM() {
+  // Keep the last 50 elements, remove the rest to save memory
+  // This prevents the DOM from growing infinitely (and causing "Aw Snap")
+  const MAX_DOM_ELEMENTS = 50;
+
+  // Use the same primary selector as extractPosts
+  let postElements = document.querySelectorAll('ul[role="list"] > li');
+
+  // Fallback selectors if primary is empty (copying logic from extractPosts)
+  if (postElements.length === 0) {
+    const fallbackSelectors = [
+      'li.reusable-search__result-container',
+      '.entity-result',
+      'a[href*="/feed/update"]',
+      '.entity-result__content-container',
+      '[data-update-id]'
+    ];
+    for (const selector of fallbackSelectors) {
+      const found = document.querySelectorAll(selector);
+      if (found.length > 0) {
+        postElements = found;
+        break;
+      }
+    }
+  }
+
+  if (postElements.length > MAX_DOM_ELEMENTS) {
+    const removeCount = postElements.length - MAX_DOM_ELEMENTS;
+    // Remove from the beginning (top of the list, identifying oldest loaded posts)
+    for (let i = 0; i < removeCount; i++) {
+      postElements[i].remove();
+    }
+    console.log(`Cleaned up DOM: Removed ${removeCount} old posts.`);
   }
 }
 
