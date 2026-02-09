@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html>
+
 <head>
   <meta charset="UTF-8">
   <style>
@@ -99,7 +100,7 @@
 
     .button:hover:not(:disabled) {
       transform: translateY(-2px);
-      box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
     }
 
     .button:disabled {
@@ -162,9 +163,17 @@
     }
 
     @keyframes loading {
-      0% { width: 0%; }
-      50% { width: 100%; }
-      100% { width: 0%; }
+      0% {
+        width: 0%;
+      }
+
+      50% {
+        width: 100%;
+      }
+
+      100% {
+        width: 0%;
+      }
     }
 
     .stats {
@@ -362,6 +371,7 @@
     }
   </style>
 </head>
+
 <body>
   <div class="header">
     <h1>📊 LinkedIn Posts Exporter</h1>
@@ -423,8 +433,8 @@
       📊 Extract Visible Posts
     </button>
 
-    <button id="autoScrollBtn" class="button button-success">
-      🔄 Auto-Scroll & Extract All
+    <button id="extractScrollBtn" class="button button-primary" style="background: #006097;">
+      🔄 Extract Visible & Scroll
     </button>
 
     <div class="divider"></div>
@@ -443,7 +453,6 @@
 
     <div class="divider"></div>
 
-    <!-- FIX: Only ONE View Logs button now (was duplicated before) -->
     <button id="viewLogsBtn" class="button button-outline">
       📋 View Logs
     </button>
@@ -453,12 +462,10 @@
     </button>
   </div>
 
-  <div class="footer">
-    v2.9.6 • Improved post-refresh stop logic
-  </div>
-
   <!-- Load database first, then popup logic -->
   <script src="db.js"></script>
+  <script src="utils.js"></script>
   <script src="popup.js"></script>
 </body>
+
 </html>

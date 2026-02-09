@@ -1,1 +1,7 @@
 *.zip
+.DS_Store
+backend/
+extension1.txt
+linkedin_saved_post_Scrolling_observation.txt
+linkedmash.txt
+memory_leak/
