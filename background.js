@@ -1,6 +1,6 @@
 /**
  * LinkedIn Saved Posts Exporter - Background Service Worker
- * Version: 2.9.5
+ * Version: 4.0.0
  * 
  * FIXES APPLIED:
  * 1. Network error handling with try-catch in main loop
@@ -93,7 +93,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
           }
         }
       });
-      
+
       // Remove from extracting set when done
       extractingTabs.delete(tabId);
     }
