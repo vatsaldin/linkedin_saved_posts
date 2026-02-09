@@ -71,6 +71,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   addListener('extractBtn', extractPosts);
   addListener('extractScrollBtn', extractAndScrollLoop);
+  addListener('extractScrollBtnSaveRemvHtml', extractAndScrollSaveRemoveLoop);
   addListener('autoScrollBtn', autoScrollAndExtract);
   addListener('exportJsonBtn', exportToJSON);
   addListener('exportCsvBtn', exportToCSV);
@@ -329,62 +330,299 @@ async function extractPosts() {
 // VISIBLE EXTRACT & SCROLL LOOP (NEW)
 // =====================================================
 
-async function extractAndScrollLoop() {
-  const btn = document.getElementById('extractScrollBtn');
-  const isLooping = btn.dataset.looping === 'true';
+// =====================================================
+// SHARED SCROLL LOOP (REUSABLE)
+// =====================================================
 
+async function runScrollLoop(btnId, startText, stopText, injectorFn, loopFnName) {
+  const btn = document.getElementById(btnId);
+  const isLooping = btn.dataset.looping === 'true';
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+
+  if (!tab) {
+    showStatus('❌ No active tab found', 'error');
+    return;
+  }
 
   if (isLooping) {
     // STOPPING
     btn.dataset.looping = 'false';
-    btn.innerHTML = '🔄 Extract Visible & Scroll';
+    btn.innerHTML = startText; // Restore original text (with icon if needed)
     btn.classList.remove('button-danger');
     btn.classList.add('button-primary');
     showStatus('🛑 Stopping loop...', 'warning');
 
-    if (tab) {
-      await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        func: () => {
-          if (window.linkedInScrollState) window.linkedInScrollState.shouldStop = true;
-          window.isLoopActive = false;
-          if (window.flushRingBuffer) window.flushRingBuffer();
-        }
-      });
-    }
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => {
+        if (window.linkedInScrollState) window.linkedInScrollState.shouldStop = true;
+        window.isLoopActive = false;
+        if (window.flushRingBuffer) window.flushRingBuffer(); // For standard extractor
+      }
+    });
     return;
   }
 
   // STARTING
   btn.dataset.looping = 'true';
-  btn.innerHTML = '🛑 Stop Extraction Loop';
+  btn.innerHTML = stopText;
   btn.classList.remove('button-primary');
   btn.classList.add('button-danger');
-  showStatus('🔄 Starting extraction loop...', 'info');
+  showStatus('🔄 Starting loop...', 'info');
   showProgress(true);
 
-  if (tab) {
-    // 1. Inject Extractor
-    await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: defineExtractor
-    });
+  // 1. Inject the specific extractor logic
+  await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    func: injectorFn
+  });
 
-    // 2. Start Loop
-    chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: async () => {
-        window.isLoopActive = true;
-        while (window.isLoopActive) {
-          const res = await window.extractAndSavePosts();
-          console.log(`Loop: Processed ${res.newCount} visible posts.`);
+  // 2. Start Loop in page context
+  // We pass the function name as a string to call it dynamically
+  await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    args: [loopFnName],
+    func: async (fnName) => {
+      window.isLoopActive = true;
+      const processor = window[fnName];
+
+      if (typeof processor !== 'function') {
+        console.error(`Processor function ${fnName} not found!`);
+        return;
+      }
+
+      console.log(`Starting scroll loop with ${fnName}...`);
+
+      while (window.isLoopActive) {
+        try {
+          // Call the processing function (extract/save/remove)
+          const result = await processor();
+
+          if (result && result.newCount !== undefined) {
+            console.log(`Loop: Processed ${result.newCount} items.`);
+          }
+
+          // Scroll
           window.scrollBy(0, window.innerHeight);
-          await new Promise(r => setTimeout(r, 3000));
+
+          // Enhanced Scroll: Check if scroll happened, if not try documentElement
+          // This is often needed for single page apps where body or a div scrolls
+          let scrollPos = window.scrollY || document.documentElement.scrollTop;
+          if (scrollPos === 0 || (window.innerHeight + scrollPos) < document.body.scrollHeight) {
+            // Try explicit document scroll if window.scrollBy didn't do it?
+            // Actually, usually just calling both is safe.
+            document.documentElement.scrollTop += window.innerHeight;
+          }
+
+          // Wait
+          await new Promise(r => setTimeout(r, 2000));
+        } catch (e) {
+          console.error('Loop error:', e);
+          // Don't break loop on single error, but log it
+        }
+      }
+    }
+  });
+}
+
+// =====================================================
+// STANDARD EXTRACTION (JSON/CSV) LOOP
+// =====================================================
+
+async function extractAndScrollLoop() {
+  await runScrollLoop(
+    'extractScrollBtn',
+    '🔄 Extract Visible & Scroll',
+    '🛑 Stop Extraction Loop',
+    defineExtractor,
+    'extractAndSavePosts'
+  );
+}
+
+// =====================================================
+// RAW HTML EXTRACTION & REMOVAL LOOP (NEW)
+// =====================================================
+
+function defineRawExtractor() {
+  // --- USER PROVIDED LOGIC START ---
+
+  // Initialize Global State
+  if (!window.rawExtractorState) {
+    window.rawExtractorState = {
+      processedUrns: new Set(), // All URNs processed to avoid duplicates
+      pendingRemovalQueue: [], // Array to maintain strict insertion order for removal
+      // pendingRemovalUrns: new Set(), // Deprecated in favor of Queue
+      batchSize: 100,
+      isRemoving: false
+    };
+  }
+
+  // Initialize IndexedDB
+  window.initRawIndexedDB = async function () {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open('LinkedInSavedPosts', 1);
+
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => resolve(request.result);
+
+      request.onupgradeneeded = (event) => {
+        const db = event.target.result;
+
+        if (!db.objectStoreNames.contains('posts')) {
+          const objectStore = db.createObjectStore('posts', { keyPath: 'urn' });
+          objectStore.createIndex('timestamp', 'timestamp', { unique: false });
+        }
+      };
+    });
+  };
+
+  // Save <li> element content to IndexedDB
+  window.saveToRawIndexedDB = async function (liElement, urn) {
+    try {
+      const db = await window.initRawIndexedDB();
+
+      const postData = {
+        urn: urn,
+        htmlContent: liElement.outerHTML,
+        innerHTML: liElement.innerHTML,
+        textContent: liElement.textContent,
+        timestamp: new Date().toISOString(),
+        savedAt: Date.now()
+      };
+
+      const transaction = db.transaction(['posts'], 'readwrite');
+      const objectStore = transaction.objectStore('posts');
+      const request = objectStore.put(postData);
+
+      return new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(true);
+        request.onerror = () => reject(request.error);
+      });
+    } catch (error) {
+      console.error('IndexedDB operation failed:', error);
+      throw error;
+    }
+  };
+
+  // Batch Removal Function (Async with Scroll Sequence)
+  window.performBatchRemoval = async function () {
+    const state = window.rawExtractorState;
+    if (state.isRemoving) return;
+
+    state.isRemoving = true;
+
+    // Copy the current batch
+    const batch = [...state.pendingRemovalQueue];
+
+    if (batch.length === 0) {
+      state.isRemoving = false;
+      return;
+    }
+
+    console.log(`🔄 Batch Limit Reached (${batch.length}). Scrolling UP 3 screens to trigger loader...`);
+
+    // 1. Scroll Up 3 screens
+    window.scrollBy(0, -window.innerHeight * 3);
+    await new Promise(r => setTimeout(r, 2000));
+
+    // 2. Remove elements (FIFO order maintained by array)
+    console.log(`🗑️ Removing ${batch.length} posts...`);
+    let removedCount = 0;
+    batch.forEach(urn => {
+      const targetDiv = document.querySelector(`[data-chameleon-result-urn="${urn}"]`);
+      if (targetDiv) {
+        const parentLi = targetDiv.closest('li');
+        if (parentLi) {
+          parentLi.remove();
+          removedCount++;
         }
       }
     });
-  }
+    console.log(`✅ Removed ${removedCount} elements.`);
+
+    // Clear the processed queue items
+    // We only clear the ones we processed to be safe, though likely empty.
+    state.pendingRemovalQueue = [];
+
+    // 3. Scroll DOWN 4 screens (as requested)
+    console.log('⬇️ Scrolling DOWN 4 screens to continue...');
+    window.scrollBy(0, window.innerHeight * 4);
+    await new Promise(r => setTimeout(r, 2000));
+
+    state.isRemoving = false;
+  };
+
+  // Main function to observe and handle element when it leaves viewport
+  window.observeAndRemoveElement = function (urn) {
+    if (window.rawExtractorState.processedUrns.has(urn)) return;
+
+    const targetDiv = document.querySelector(`[data-chameleon-result-urn="${urn}"]`);
+    if (!targetDiv) return;
+
+    const parentLi = targetDiv.closest('li');
+    if (!parentLi) return;
+
+    window.rawExtractorState.processedUrns.add(urn);
+
+    const observer = new IntersectionObserver(async (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) {
+          if (entry.boundingClientRect.y < 0) {
+            try {
+              await window.saveToRawIndexedDB(parentLi, urn);
+              // Add to Queue (Array)
+              window.rawExtractorState.pendingRemovalQueue.push(urn);
+            } catch (error) {
+              console.error('Failed to save:', error);
+            }
+            observer.disconnect();
+          }
+        }
+      }
+    }, { threshold: 0, rootMargin: '0px' });
+
+    observer.observe(targetDiv);
+  };
+
+  // --- LOOP PROCESSOR ---
+
+  window.processVisiblePostsForRemoval = async function () {
+    // If currently performing batch removal, skip processing
+    if (window.rawExtractorState && window.rawExtractorState.isRemoving) {
+      return { status: 'removing' };
+    }
+
+    // Check if we need to trigger batch removal
+    if (window.rawExtractorState.pendingRemovalQueue.length >= window.rawExtractorState.batchSize) {
+      await window.performBatchRemoval();
+      return { status: 'batch_removed' };
+    }
+
+    // Normal processing
+    const urnDivs = document.querySelectorAll('div[data-chameleon-result-urn]');
+    let count = 0;
+    urnDivs.forEach(div => {
+      const urn = div.getAttribute('data-chameleon-result-urn');
+      if (urn) {
+        if (!window.rawExtractorState.processedUrns.has(urn)) {
+          window.observeAndRemoveElement(urn);
+          count++;
+        }
+      }
+    });
+
+    return { newCount: count, pending: window.rawExtractorState.pendingRemovalQueue.length };
+  };
+}
+
+async function extractAndScrollSaveRemoveLoop() {
+  await runScrollLoop(
+    'extractScrollBtnSaveRemvHtml',
+    '🔄 Extract Visible & Scroll & Remove HTML',
+    '🛑 Stop Extraction Loop',
+    defineRawExtractor,
+    'processVisiblePostsForRemoval'
+  );
 }
 
 
