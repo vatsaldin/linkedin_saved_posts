@@ -14,6 +14,7 @@
 
 try {
   importScripts('db.js');
+  importScripts('logging.js'); // [NEW] Import logging adapter
 } catch (e) {
   console.error(e);
 }
@@ -23,6 +24,18 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'SAVE_BATCH') {
     handleSaveBatch(request.posts).then(sendResponse);
     return true; // async response
+  }
+
+  // [NEW] Handle remote logging from content scripts
+  if (request.action === 'LOG_ENTRY') {
+    // We reuse the internal logging logic which now uses postsDB directly
+    // But since message passing is async, we can just call DB directly here too
+    if (postsDB && postsDB.addLog) {
+      postsDB.addLog(request.level || 'info', request.message, { url: request.url })
+        .then(() => sendResponse({ success: true }))
+        .catch(e => sendResponse({ success: false, error: e.message }));
+    }
+    return true;
   }
 
   if (request.action === 'GET_METADATA') {

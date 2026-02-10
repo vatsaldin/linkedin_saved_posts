@@ -235,6 +235,9 @@ class PostsDatabase {
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i];
 
+      // Sync to backend first (fire and forget)
+      chunk.forEach(post => this.syncPostToBackend(post));
+
       await new Promise((resolve, reject) => {
         const transaction = this.db.transaction([STORE_NAME], 'readwrite');
         const store = transaction.objectStore(STORE_NAME);
@@ -297,6 +300,26 @@ class PostsDatabase {
       duplicateCount: totalDuplicates,
       total: finalTotal
     };
+  }
+
+  /**
+   * Sync a post to the local backend server
+   * @param {Object} post 
+   */
+  async syncPostToBackend(post) {
+    try {
+      fetch('http://localhost:3000/posts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(post)
+      }).catch(err => {
+        console.warn('Backend sync failed (server likely offline):', err.message);
+      });
+    } catch (e) {
+      console.warn('Backend sync error:', e);
+    }
   }
 
   /**

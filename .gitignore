@@ -1,6 +1,7 @@
 *.zip
 .DS_Store
-backend/
+backend/node_modules
+backend/linkedin_posts.db
 extension1.txt
 linkedin_saved_post_Scrolling_observation.txt
 linkedmash.txt

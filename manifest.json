@@ -10,7 +10,8 @@
     "tabs"
   ],
   "host_permissions": [
-    "https://www.linkedin.com/*"
+    "https://www.linkedin.com/*",
+    "http://localhost/*"
   ],
   "content_scripts": [
     {
@@ -19,6 +20,7 @@
       ],
       "js": [
         "utils.js",
+        "logging.js",
         "content.js"
       ]
     }

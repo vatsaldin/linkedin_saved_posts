@@ -146,7 +146,7 @@ function isPopupExtractionRunning() {
 function createExportButton() {
   // FIX: Don't create if already exists
   if (document.getElementById('linkedin-export-btn')) return;
-  
+
   // FIX: Don't create if popup extraction is running
   if (isPopupExtractionRunning()) {
     console.log('Popup extraction running, not creating content.js export button');
@@ -570,18 +570,31 @@ async function extractAndScrollLoop() {
 
   showStatus('Starting extraction loop...', 'info');
 
+  // Main Loop
+  window.isLoopActive = true; // Ensure this is set BEFORE the loop check
   try {
     while (window.isLoopActive) {
       // 1. Extract
       extractPosts(); // Use existing local function
 
-      // 2. Cleanup DOM (New)
+      // 2. Cleanup DOM (New) - RELAXED
       cleanupDOM();
 
       // 3. Scroll
       window.scrollBy(0, window.innerHeight);
 
-      // 4. Wait (Increased to 8s as requested)
+      // 4. Click "Show More" / "View More" etc.
+      const buttons = document.querySelectorAll('button');
+      for (const btn of buttons) {
+        const text = btn.innerText.toLowerCase();
+        if (text.includes('show more') || text.includes('view more') || text.includes('see more')) {
+          console.log('Clicking "More" button:', text);
+          btn.click();
+          await sleep(1000);
+        }
+      }
+
+      // 5. Wait (Increased to 8s as requested)
       await sleep(8000);
     }
   } catch (e) {
@@ -596,9 +609,9 @@ async function extractAndScrollLoop() {
 }
 
 function cleanupDOM() {
-  // Keep the last 50 elements, remove the rest to save memory
-  // This prevents the DOM from growing infinitely (and causing "Aw Snap")
-  const MAX_DOM_ELEMENTS = 50;
+  // Keep the last 100 elements (was 50), remove the rest to save memory
+  // Relaxed to prevent breaking infinite scroll context
+  const MAX_DOM_ELEMENTS = 300; // Increased from 50
 
   // Use the same primary selector as extractPosts
   let postElements = document.querySelectorAll('ul[role="list"] > li');
@@ -622,12 +635,14 @@ function cleanupDOM() {
   }
 
   if (postElements.length > MAX_DOM_ELEMENTS) {
-    const removeCount = postElements.length - MAX_DOM_ELEMENTS;
+    const removeCount = postElements.length - 100; // Keep 100
     // Remove from the beginning (top of the list, identifying oldest loaded posts)
     for (let i = 0; i < removeCount; i++) {
-      postElements[i].remove();
+      if (postElements[i] && postElements[i].parentNode) {
+        postElements[i].remove();
+      }
     }
-    console.log(`Cleaned up DOM: Removed ${removeCount} old posts.`);
+    console.log(`Cleaned up DOM: Removed ${removeCount} old posts (Kept 100).`);
   }
 }
 
@@ -701,7 +716,7 @@ function setupExtractionWatcher() {
   setInterval(() => {
     const exportBtn = document.getElementById('linkedin-export-btn');
     const popupControls = document.getElementById('linkedin-scroll-controls');
-    
+
     if (exportBtn) {
       if (popupControls) {
         // Hide our button when popup controls are visible
@@ -722,7 +737,7 @@ function init() {
     createExportButton();
     setupExtractionWatcher();
     console.log('LinkedIn Export Extension (content.js) initialized v2.8.1');
-    
+
     // Hide if popup extraction is running
     chrome.storage.local.get(['autoExtractActive'], (result) => {
       if (result.autoExtractActive) {

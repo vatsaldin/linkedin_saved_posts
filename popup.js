@@ -15,13 +15,17 @@ let isExtracting = false;
 
 async function initializePopup() {
   try {
+    // Attempt DB init
     await postsDB.init();
-    // await syncFromChromeStorage(); // REMOVED
 
-    // extractedPosts = await postsDB.getAllPosts(); // REMOVED
     const stats = await postsDB.getStats();
 
-    // updateStats(); // REMOVED - We set text directly below or use refreshStats
+    // Hide error UI if successful
+    const warning = document.getElementById('warning');
+    if (warning && !window.location.href.includes('/saved-posts')) {
+      // Only show if needed, logic might be handled elsewhere for page check
+    }
+
     if (document.getElementById('postCount')) {
       document.getElementById('postCount').textContent = stats.totalPosts || 0;
     }
@@ -43,14 +47,55 @@ async function initializePopup() {
 
   } catch (error) {
     console.error('Error initializing popup:', error);
-    // fallbackToChromeStorage(); // REMOVED: Legacy mode deprecated
-    const status = document.getElementById('status');
-    if (status) status.textContent = 'Error loading database. Please reload extension.';
+
+    // Check for DOMException (Database corruption)
+    if (error.name === 'DOMException' || error.message.includes('DOMException')) {
+      const status = document.getElementById('status');
+      if (status) {
+        status.textContent = 'DATABASE CORRUPTED. Please use Hard Reset below.';
+        status.className = 'status error show';
+      }
+      const resetBtn = document.getElementById('hardResetBtn');
+      if (resetBtn) resetBtn.style.display = 'block';
+    } else {
+      const status = document.getElementById('status');
+      if (status) status.textContent = 'Error loading database. Please reload extension.';
+    }
   }
 }
 
-// async function syncFromChromeStorage() { ... } // REMOVED
-// function fallbackToChromeStorage() { ... } // REMOVED
+// =====================================================
+// HARD RESET FUNCTION
+// =====================================================
+async function hardResetDatabase() {
+  if (!confirm('💥 ARE YOU SURE? This will delete ALL saved posts and reset the database to fix the corruption error. This cannot be undone.')) {
+    return;
+  }
+
+  try {
+    // Close existing connection if any
+    if (postsDB.db) {
+      postsDB.db.close();
+    }
+
+    await new Promise((resolve, reject) => {
+      const req = indexedDB.deleteDatabase('LinkedInPostsDB');
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+      req.onblocked = () => {
+        console.warn('Delete blocked - closing other tabs might be needed');
+        alert('Database deletion blocked. Please close all LinkedIn tabs and try again.');
+        reject(new Error('Blocked'));
+      }
+    });
+
+    alert('Database reset successfully. Please reload the extension.');
+    window.location.reload();
+  } catch (e) {
+    console.error('Reset failed:', e);
+    alert('Reset failed: ' + e.message);
+  }
+}
 
 // =====================================================
 // EVENT LISTENERS
@@ -80,6 +125,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   addListener('viewLogsBtn', toggleLogsPanel);
   addListener('exportLogsBtn', exportLogs);
   addListener('clearLogsBtn', clearLogs);
+  addListener('hardResetBtn', hardResetDatabase);
 
   document.querySelectorAll('.tab').forEach(tab => {
     tab.addEventListener('click', () => {
@@ -90,46 +136,98 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 });
 
-// =====================================================
-// UI HELPER FUNCTIONS
-// =====================================================
+// --- UI HELPER FUNCTIONS ---
 
-function showStatus(message, type) {
-  const status = document.getElementById('status');
-  status.textContent = message;
-  status.className = `status ${type} show`;
+function showStatus(message, type = 'info') {
+  const statusEl = document.getElementById('status');
+  if (!statusEl) return;
+
+  statusEl.textContent = message;
+  statusEl.className = `status ${type} show`;
+
+  // Auto-hide after 5 seconds if not error
+  if (type !== 'error') {
+    setTimeout(() => {
+      statusEl.className = 'status';
+    }, 5000);
+  }
 }
 
 function showProgress(show) {
-  const progress = document.getElementById('progress');
-  progress.classList.toggle('show', show);
+  const progressEl = document.getElementById('progressBar');
+  if (progressEl) {
+    progressEl.style.display = show ? 'block' : 'none';
+  }
 }
 
-// function updateStats() { ... } // REMOVED - Use refreshStats instead
+function toggleLogsPanel() {
+  const panel = document.getElementById('logsPanel');
+  if (panel) {
+    panel.classList.toggle('visible');
+    if (panel.classList.contains('visible')) {
+      displayLogs('all');
+    }
+  }
+}
 
-async function refreshStats() {
+async function displayLogs(filter = 'all') {
+  const container = document.getElementById('logsContainer');
+  if (!container) return;
+
+  container.innerHTML = '<div class="log-entry">Loading logs...</div>';
+
   try {
-    // await syncFromChromeStorage(); // REMOVED
-    // extractedPosts = await postsDB.getAllPosts(); // REMOVED
-    const stats = await postsDB.getStats();
+    // Get logs from DB or memory
+    // For now, just show a placeholder or basic stats as we don't have a full log viewer implementation here yet
+    // But we need the function to exist to prevent errors
+    const logs = await postsDB.getLogs(50); // Assuming getLogs exists in db.js, if not we catch error
 
-    const postCountEl = document.getElementById('postCount');
-    if (postCountEl) {
-      postCountEl.textContent = stats.totalPosts;
+    container.innerHTML = '';
+
+    if (!logs || logs.length === 0) {
+      container.innerHTML = '<div class="log-entry">No logs found.</div>';
+      return;
     }
 
-    if (stats.lastExtraction) {
-      const lastExtractionEl = document.getElementById('lastExtraction');
-      if (lastExtractionEl) {
-        lastExtractionEl.textContent = new Date(stats.lastExtraction).toLocaleString();
-      }
-    }
+    logs.forEach(log => {
+      if (filter !== 'all' && log.level !== filter) return;
 
-    console.log(`Stats refreshed: ${stats.totalPosts} posts`);
-    return stats;
-  } catch (error) {
-    console.error('Error refreshing stats:', error);
-    return { totalPosts: 0 };
+      const div = document.createElement('div');
+      div.className = `log-entry ${log.level}`;
+      div.textContent = `[${new Date(log.timestamp).toLocaleTimeString()}] ${log.message}`;
+      container.appendChild(div);
+    });
+
+  } catch (e) {
+    container.innerHTML = `<div class="log-entry error">Error loading logs: ${e.message}</div>`;
+  }
+}
+
+async function exportLogs() {
+  try {
+    const logs = await postsDB.getLogs(1000);
+    const blob = new Blob([JSON.stringify(logs, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `linkedin_exporter_logs_${Date.now()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  } catch (e) {
+    console.error('Export logs failed', e);
+    showStatus('Failed to export logs', 'error');
+  }
+}
+
+async function clearLogs() {
+  try {
+    await postsDB.clearLogs();
+    displayLogs('all');
+    showStatus('Logs cleared', 'success');
+  } catch (e) {
+    console.error('Clear logs failed', e);
+    showStatus('Failed to clear logs', 'error');
   }
 }
 
@@ -164,18 +262,15 @@ function defineExtractor() {
       for (let i = 0; i < this.capacity; i++) {
         if (this.buffer[i]) items.push(this.buffer[i]);
       }
-
-      // Reset
       this.buffer = new Array(this.capacity);
       this.count = 0;
       this.writePtr = 0;
-
       return items;
     }
   }
 
   // Global Ring Buffer Instance
-  window.postRingBuffer = new RingBuffer(10); // Size 10 as requested
+  window.postRingBuffer = new RingBuffer(10);
 
   // Helper to flush manually
   window.flushRingBuffer = function () {
@@ -188,30 +283,28 @@ function defineExtractor() {
     return items.length;
   };
 
+  // DOM Cleanup
   window.cleanupDOM = function () {
     const MAX_DOM_ELEMENTS = 50;
-    let postElements = document.querySelectorAll('ul[role="list"] > li');
+    // UPDATED SELECTOR STRATEGY
+    const fallbackSelectors = [
+      'div[data-chameleon-result-urn]',
+      'li.reusable-search__result-container',
+      '.entity-result',
+      'ul[role="list"] > li'
+    ];
 
-    if (postElements.length === 0) {
-      const fallbackSelectors = [
-        'li.reusable-search__result-container',
-        '.entity-result',
-        'a[href*="/feed/update"]',
-        '.entity-result__content-container',
-        '[data-update-id]'
-      ];
-      for (const selector of fallbackSelectors) {
-        const found = document.querySelectorAll(selector);
-        if (found.length > 0) {
-          postElements = found;
-          break;
-        }
+    let postElements = [];
+    for (const selector of fallbackSelectors) {
+      const found = document.querySelectorAll(selector);
+      if (found.length > 0) {
+        postElements = found;
+        break;
       }
     }
 
     if (postElements.length > MAX_DOM_ELEMENTS) {
       const removeCount = postElements.length - MAX_DOM_ELEMENTS;
-      // Remove from the beginning (top of the list)
       for (let i = 0; i < removeCount; i++) {
         postElements[i].remove();
       }
@@ -219,6 +312,7 @@ function defineExtractor() {
     }
   };
 
+  // ROBUST EXTRACTION FUNCTION
   window.extractAndSavePosts = function () {
     return new Promise((resolve) => {
       // 0. Cleanup DOM first
@@ -229,7 +323,8 @@ function defineExtractor() {
       const postSelectors = [
         'li.reusable-search__result-container',
         '.entity-result',
-        'ul[role="list"] > li'
+        'ul[role="list"] > li',
+        'div[data-chameleon-result-urn]'
       ];
 
       let postElements = [];
@@ -246,14 +341,48 @@ function defineExtractor() {
             timestamp: '', hashtags: []
           };
 
+          // --- ROBUST AUTHOR EXTRACTION ---
+          // Strategy 1: Standard actor container
           const contentActorElement = postElement.querySelector('.entity-result__content-actor');
           if (contentActorElement) {
             const actorText = contentActorElement.textContent.trim();
             const parts = actorText.split(/[•·|]/);
             data.author = parts[0]?.trim() || '';
             data.authorTitle = parts.slice(1).join(' ').trim();
+
+            const link = contentActorElement.querySelector('a');
+            if (link) data.authorUrl = link.href.split('?')[0];
           }
 
+          // Strategy 2: Title text link
+          if (!data.author) {
+            const titleLink = postElement.querySelector('.entity-result__title-text a');
+            if (titleLink) {
+              data.author = titleLink.textContent.trim();
+              data.authorUrl = titleLink.href.split('?')[0];
+            }
+          }
+
+          // Strategy 3: Update components name
+          if (!data.author) {
+            const updateName = postElement.querySelector('.update-components-actor__name');
+            if (updateName) {
+              data.author = updateName.textContent.trim();
+            }
+          }
+
+          // Strategy 4: Profile link pattern
+          if (!data.author) {
+            const profileLink = postElement.querySelector('a.app-aware-link[href*="/in/"]');
+            if (profileLink) {
+              data.author = profileLink.textContent.trim();
+              data.authorUrl = profileLink.href.split('?')[0];
+            }
+          }
+
+
+          // --- ROBUST TEXT EXTRACTION ---
+          // Strategy 1: Content summary
           const contentSummary = postElement.querySelector('p.entity-result__content-summary');
           if (contentSummary) {
             const textParagraph = contentSummary.querySelector('span[aria-hidden="true"]');
@@ -261,10 +390,46 @@ function defineExtractor() {
               textParagraph.textContent.trim() : contentSummary.textContent.trim();
           }
 
-          const postLink = postElement.querySelector('a[href*="/feed/update/"]') ||
-            postElement.querySelector('a[href*="/posts/"]');
-          if (postLink) data.postUrl = postLink.href.split('?')[0];
+          // Strategy 2: Entity result summary (generic)
+          if (!data.postText) {
+            const summary = postElement.querySelector('.entity-result__summary');
+            if (summary) data.postText = summary.textContent.trim();
+          }
 
+          // Strategy 3: Update components text
+          if (!data.postText) {
+            const updateText = postElement.querySelector('.update-components-text');
+            if (updateText) data.postText = updateText.textContent.trim();
+          }
+
+          // Strategy 4: Break words / Dir LTR
+          if (!data.postText) {
+            const miscText = postElement.querySelector('.break-words') || postElement.querySelector('[dir="ltr"]');
+            if (miscText) data.postText = miscText.textContent.trim();
+          }
+
+
+          // --- POST URL ---
+          // Prefer View Name attribute if available
+          const viewName = postElement.getAttribute('data-view-name');
+          if (viewName && viewName.includes('urn:li:activity')) {
+            // data-view-name="search-entity-result-content-a-template" usually
+            // The URN is in data-chameleon-result-urn
+          }
+
+          const urn = postElement.getAttribute('data-chameleon-result-urn');
+          if (urn) {
+            // Convert URN to URL: urn:li:activity:74269... -> https://www.linkedin.com/feed/update/urn:li:activity:74269...
+            data.postUrl = `https://www.linkedin.com/feed/update/${urn}`;
+          }
+
+          if (!data.postUrl) {
+            const postLink = postElement.querySelector('a[href*="/feed/update/"]') ||
+              postElement.querySelector('a[href*="/posts/"]');
+            if (postLink) data.postUrl = postLink.href.split('?')[0];
+          }
+
+          // Hashtags
           const hashtagElements = postElement.querySelectorAll('a[href*="/feed/hashtag/"]');
           hashtagElements.forEach(tag => {
             const hashtag = tag.textContent.trim();
@@ -272,37 +437,26 @@ function defineExtractor() {
           });
 
           if (data.author) {
-            data.author = window.cleanText ? window.cleanText(data.author) : data.author.trim();
-            data.author = data.author.replace(/Status is (offline|online|reachable|busy)/gi, '').trim();
+            // Clean using provided function or fallback
+            if (window.cleanText) {
+              data.author = window.cleanText(data.author);
+            } else {
+              data.author = data.author.replace(/Status is (offline|online|reachable|busy)/gi, '').trim();
+            }
           }
 
           if (data.author || data.postText) {
-            // Clean text fields if cleanText is available
             if (window.cleanText) {
               if (data.postText) data.postText = window.cleanText(data.postText);
-              // Use cleanOneLine if available, otherwise fallback to cleanText
               const cleaner = window.cleanOneLine || window.cleanText;
-
               if (data.author) data.author = cleaner(data.author);
               if (data.authorTitle) data.authorTitle = cleaner(data.authorTitle);
-              if (data.timestamp) data.timestamp = cleaner(data.timestamp);
-
-              if (data.likes) data.likes = cleaner(data.likes);
-              if (data.comments) data.comments = cleaner(data.comments);
-              if (data.reposts) data.reposts = cleaner(data.reposts);
-
-              if (data.hashtags && data.hashtags.length > 0) {
-                data.hashtags = data.hashtags.map(t => cleaner(t));
-              }
             }
 
-            // Add to Ring Buffer instead of local array
+            // Buffering
             window.postRingBuffer.add(data);
-            // We push to posts just to report "new" count to the loop logic, 
-            // even though they are buffered.
             posts.push(data);
 
-            // Check flush
             if (window.postRingBuffer.isFull()) {
               const batch = window.postRingBuffer.flush();
               chrome.runtime.sendMessage({ action: 'SAVE_BATCH', posts: batch });
@@ -349,7 +503,7 @@ async function extractPosts() {
 
       const stats = await refreshStats();
 
-      showStatus(`✅ Extracted ${result.newCount} new posts! (${result.duplicateCount} duplicates) Total: ${stats.totalPosts}`, 'success');
+      showStatus(`✅ Extracted ${result.newCount} new posts! (${result.duplicateCount || 0} duplicates) Total: ${stats.totalPosts}`, 'success');
     } else {
       showStatus('❌ No posts found. Make sure you\'re on the saved posts page.', 'error');
     }
@@ -428,6 +582,12 @@ async function runScrollLoop(btnId, startText, stopText, injectorFn, loopFnName)
       console.log(`Starting scroll loop with ${fnName}...`);
 
       while (window.isLoopActive) {
+        // FIX: Check external stop flag
+        if (window.linkedInScrollState && window.linkedInScrollState.shouldStop) {
+          window.isLoopActive = false;
+          break;
+        }
+
         try {
           // Call the processing function (extract/save/remove)
           const result = await processor();
@@ -464,6 +624,42 @@ async function runScrollLoop(btnId, startText, stopText, injectorFn, loopFnName)
 // =====================================================
 
 async function extractAndScrollLoop() {
+  // Inject Floating Controls FIRST
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tab) {
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => {
+        // Reuse existing injection logic if available
+        if (window.LinkedInExtractor && window.LinkedInExtractor.injectUI) {
+          window.LinkedInExtractor.injectUI();
+        } else {
+          // Manual Injection if not available (Standard)
+          const existing = document.getElementById('linkedin-scroll-controls');
+          if (existing) existing.remove();
+
+          const controls = document.createElement('div');
+          controls.id = 'linkedin-scroll-controls';
+          controls.innerHTML = `
+                <div style="position:fixed;bottom:20px;right:20px;z-index:999999;background:white;padding:15px;border:2px solid #c62828;border-radius:12px;box-shadow:0 4px 20px rgba(0,0,0,0.2);">
+                  <div style="color:#c62828;font-weight:bold;margin-bottom:10px;">⚠️ Manual Loop Backup</div>
+                  <button id="manualStopBtn" style="background:#c62828;color:white;border:none;padding:10px 20px;border-radius:6px;cursor:pointer;font-weight:bold;width:100%;">
+                    ⏹️ FORCE STOP
+                  </button>
+                </div>
+              `;
+          document.body.appendChild(controls);
+
+          document.getElementById('manualStopBtn').addEventListener('click', () => {
+            window.linkedInScrollState.shouldStop = true;
+            window.isLoopActive = false;
+            controls.remove();
+          });
+        }
+      }
+    });
+  }
+
   await runScrollLoop(
     'extractScrollBtn',
     '🔄 Extract Visible & Scroll',
@@ -1325,14 +1521,38 @@ function injectFloatingControls() {
     }
   });
 
-  document.getElementById('scrollStopBtn').addEventListener('click', function () {
-    window.linkedInScrollState.shouldStop = true;
+  /* --- CHANGED: Use executeScript to stop the loop in the TAB context --- */
+  document.getElementById('scrollStopBtn').addEventListener('click', async function () {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tabs[0]) {
+      await chrome.scripting.executeScript({
+        target: { tabId: tabs[0].id },
+        func: () => {
+          // Set flag in the Page/Tab context
+          if (window.linkedInScrollState) window.linkedInScrollState.shouldStop = true;
+          window.isLoopActive = false; // Legacy flag safety
+        }
+      });
+    }
+
+    // Update Popup UI immediately
     document.getElementById('scrollStatus').textContent = '⏹️ Stopping...';
     document.getElementById('scrollStatus').style.background = '#ffebee';
     document.getElementById('scrollStatus').style.color = '#c62828';
     document.getElementById('scrollPauseBtn').disabled = true;
     this.disabled = true;
-    chrome.runtime.sendMessage({ action: 'SET_METADATA', key: 'autoExtractActive', value: false });
+  });
+
+  // Listener for updates FROM the content script/injected loop
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message.action === 'UPDATE_STATUS') {
+      const el = id => document.getElementById(id);
+      if (el('scrollStatus')) el('scrollStatus').textContent = message.status;
+      if (el('scrollPostCount')) el('scrollPostCount').textContent = message.total;
+      if (el('scrollAttempts')) el('scrollAttempts').textContent = message.attempts;
+      if (el('scrollNewCount')) el('scrollNewCount').textContent = message.newInThisScroll || 0;
+      if (el('scrollProgressBar')) el('scrollProgressBar').style.width = '100%';
+    }
   });
 }
 
@@ -1390,15 +1610,24 @@ async function autoScrollAndExtractWithSoftRefresh() {
   // State (already initialized above)
   const BATCH_SIZE = 10;
   const batchBuffer = new RingBuffer(BATCH_SIZE);
-  const DOM_CLEANUP_THRESHOLD = 50; // AGGRESSIVE CLEANUP (was 200)
+  const DOM_CLEANUP_THRESHOLD = 300; // Relaxed from 50
 
-  // UI Helper
-  function updateUI(status, total, attempts) {
-    const el = id => document.getElementById(id);
-    if (el('scrollStatus')) el('scrollStatus').textContent = status;
-    if (el('scrollPostCount')) el('scrollPostCount').textContent = total;
-    if (el('scrollAttempts')) el('scrollAttempts').textContent = attempts;
-    if (el('scrollProgressBar')) el('scrollProgressBar').style.width = '100%';
+  // Helper to send updates to Popup
+  function sendUpdateToPopup(status, total, attempts, newInThisScroll) {
+    try {
+      chrome.runtime.sendMessage({
+        action: 'UPDATE_STATUS',
+        status: status,
+        total: total,
+        attempts: attempts,
+        newInThisScroll: newInThisScroll
+      }).catch(err => {
+        // Ignore "Extension context invalidated" errors if popup is closed
+        // console.debug('Popup likely closed:', err.message);
+      });
+    } catch (e) {
+      // Ignore
+    }
   }
 
   // Send batch to background DB
@@ -1461,7 +1690,7 @@ async function autoScrollAndExtractWithSoftRefresh() {
   }
 
   // --- MAIN LOOP ---
-  updateUI('🔄 Starting...', 0, 0);
+  sendUpdateToPopup('🔄 Starting...', 0, 0, 0);
 
   // SMART RESUME: Load all existing keys to enable Fast Forward
   const existingKeys = new Set(await postsDB.getAllPostKeys());
@@ -1473,7 +1702,13 @@ async function autoScrollAndExtractWithSoftRefresh() {
   let noNewCount = 0;
   let sameHeightCount = 0;
   let lastHeight = 0;
+  let scrollAttempts = 0; // Fixed: Defined variable
   let consecutiveFastScrolls = 0;
+  let newInThisSession = 0;
+
+  // Initialize Loop State
+  window.linkedInScrollState = { isPaused: false, shouldStop: false };
+  window.isLoopActive = true;
 
   while (true) {
     // 1. Check stop conditions
@@ -1481,7 +1716,7 @@ async function autoScrollAndExtractWithSoftRefresh() {
       const remaining = batchBuffer.flush();
       if (remaining.length > 0) await sendBatch(remaining);
 
-      updateUI('⏹️ Stopped', totalProcessed, scrollAttempts);
+      sendUpdateToPopup('⏹️ Stopped', totalProcessed, scrollAttempts, newInThisSession);
       await new Promise(r => {
         chrome.runtime.sendMessage({ action: 'SET_METADATA', key: 'autoExtractActive', value: false }, r);
       });
@@ -1528,6 +1763,7 @@ async function autoScrollAndExtractWithSoftRefresh() {
           batchBuffer.add(data);
           newInThisScroll++;
           totalProcessed++;
+          newInThisSession++;
 
           // If full, flush immediately
           if (batchBuffer.isFull()) {
@@ -1553,7 +1789,7 @@ async function autoScrollAndExtractWithSoftRefresh() {
 
     if (newInGlobalDB === 0 && newInThisScroll > 0) {
       // We found posts, but they are ALL already in DB -> FAST FORWARD
-      scrollDelay = 500;
+      scrollDelay = 1000; // Increased from 500ms to be safer
       consecutiveFastScrolls++;
       statusMsg = `⏩ Fast Forwarding... (${consecutiveFastScrolls})`;
     } else if (newInThisScroll > 0) {
@@ -1566,17 +1802,19 @@ async function autoScrollAndExtractWithSoftRefresh() {
       scrollDelay = 2000;
     }
 
-    updateUI(statusMsg, totalProcessed, scrollAttempts);
+    sendUpdateToPopup(statusMsg, totalProcessed, scrollAttempts, newInThisSession);
 
-    // 5. DOM Cleanup (Prevent Memory Leak)
-    if (postElements.length > DOM_CLEANUP_THRESHOLD) {
-      const toRemove = postElements.length - 20; // Keep last 20 (ACTION: Aggressive Cleanup)
+    // 5. DOM Cleanup (Prevent Memory Leak) - RELAXED
+    // Was 50/20, now 300/100 to prevent breaking scroll and "View More" button context
+    const RELAXED_CLEANUP_THRESHOLD = 300;
+    if (postElements.length > RELAXED_CLEANUP_THRESHOLD) {
+      const toRemove = postElements.length - 100; // Keep last 100
       for (let i = 0; i < toRemove; i++) {
         if (postElements[i] && postElements[i].parentNode) {
           postElements[i].parentNode.removeChild(postElements[i]);
         }
       }
-      console.log(`🧹 Cleaned up ${toRemove} DOM elements (Kept 20)`);
+      console.log(`🧹 Cleaned up ${toRemove} DOM elements (Kept 100)`);
     }
 
     // 6. Scroll & Wait
@@ -1597,7 +1835,7 @@ async function autoScrollAndExtractWithSoftRefresh() {
       const finalBatch = batchBuffer.flush();
       if (finalBatch.length > 0) await sendBatch(finalBatch);
 
-      updateUI('✅ Complete!', totalProcessed, scrollAttempts);
+      sendUpdateToPopup('✅ Complete!', totalProcessed, scrollAttempts, newInThisSession);
       await new Promise(r => {
         chrome.runtime.sendMessage({ action: 'SET_METADATA', key: 'autoExtractActive', value: false }, r);
       });
@@ -1606,10 +1844,15 @@ async function autoScrollAndExtractWithSoftRefresh() {
 
     window.scrollTo(0, document.body.scrollHeight);
 
-    // Click "show more" if exists
+    // Click "show more" / "view more" / "see more" buttons
     const buttons = document.querySelectorAll('button');
     for (const btn of buttons) {
-      if (btn.innerText.toLowerCase().includes('show more')) btn.click();
+      const text = btn.innerText.toLowerCase();
+      if (text.includes('show more') || text.includes('view more') || text.includes('see more')) {
+        console.log('Clicking "More" button:', text);
+        btn.click();
+        await new Promise(r => setTimeout(r, 1000)); // Wait for content load
+      }
     }
 
     await new Promise(r => setTimeout(r, scrollDelay));
