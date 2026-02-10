@@ -5,3 +5,16 @@ extension1.txt
 linkedin_saved_post_Scrolling_observation.txt
 linkedmash.txt
 memory_leak/
+
+# Node.js
+node_modules/
+npm-debug.log
+
+# Playwright
+test-results/
+playwright-report/
+blob-report/
+
+# Profiling
+*.heapsnapshot
+test-user-data/

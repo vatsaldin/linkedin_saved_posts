@@ -188,8 +188,42 @@ function defineExtractor() {
     return items.length;
   };
 
+  window.cleanupDOM = function () {
+    const MAX_DOM_ELEMENTS = 50;
+    let postElements = document.querySelectorAll('ul[role="list"] > li');
+
+    if (postElements.length === 0) {
+      const fallbackSelectors = [
+        'li.reusable-search__result-container',
+        '.entity-result',
+        'a[href*="/feed/update"]',
+        '.entity-result__content-container',
+        '[data-update-id]'
+      ];
+      for (const selector of fallbackSelectors) {
+        const found = document.querySelectorAll(selector);
+        if (found.length > 0) {
+          postElements = found;
+          break;
+        }
+      }
+    }
+
+    if (postElements.length > MAX_DOM_ELEMENTS) {
+      const removeCount = postElements.length - MAX_DOM_ELEMENTS;
+      // Remove from the beginning (top of the list)
+      for (let i = 0; i < removeCount; i++) {
+        postElements[i].remove();
+      }
+      console.log(`Cleaned up DOM: Removed ${removeCount} old posts.`);
+    }
+  };
+
   window.extractAndSavePosts = function () {
     return new Promise((resolve) => {
+      // 0. Cleanup DOM first
+      if (window.cleanupDOM) window.cleanupDOM();
+
       // 1. Extract posts
       const posts = [];
       const postSelectors = [

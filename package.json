@@ -1,0 +1,23 @@
+{
+  "name": "linkedin-saved-posts-exporter",
+  "version": "1.0.0",
+  "description": "## What's New in v2.3.0",
+  "main": "background.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vatsaldin/linkedin-saved-posts-exporter.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/vatsaldin/linkedin-saved-posts-exporter/issues"
+  },
+  "homepage": "https://github.com/vatsaldin/linkedin-saved-posts-exporter#readme",
+  "devDependencies": {
+    "@playwright/test": "^1.58.2"
+  }
+}
