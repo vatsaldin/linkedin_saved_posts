@@ -1,6 +1,6 @@
 {
   "name": "linkedin-saved-posts-exporter",
-  "version": "1.0.0",
+  "version": "4.1.0",
   "description": "## What's New in v2.3.0",
   "main": "background.js",
   "scripts": {
