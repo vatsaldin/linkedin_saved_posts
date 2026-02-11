@@ -20,7 +20,7 @@ const db = new sqlite3.Database(dbPath, (err) => {
     }
 });
 
-// Create table if it doesn't exist
+// Create tables if they don't exist
 db.serialize(() => {
     db.run(`CREATE TABLE IF NOT EXISTS posts (
         id TEXT PRIMARY KEY,
@@ -29,6 +29,26 @@ db.serialize(() => {
         text TEXT,
         timestamp TEXT,
         json TEXT
+    )`);
+
+    db.run(`CREATE TABLE IF NOT EXISTS logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type TEXT NOT NULL,
+        message TEXT,
+        data TEXT,
+        timestamp TEXT NOT NULL,
+        sessionId TEXT,
+        url TEXT,
+        userAgent TEXT
+    )`);
+
+    db.run(`CREATE TABLE IF NOT EXISTS raw_html_posts (
+        urn TEXT PRIMARY KEY,
+        htmlContent TEXT,
+        innerHTML TEXT,
+        textContent TEXT,
+        timestamp TEXT,
+        savedAt INTEGER
     )`);
 });
 
@@ -108,6 +128,141 @@ app.get('/viewer', (req, res) => {
 // Redirect root to viewer
 app.get('/', (req, res) => {
     res.redirect('/viewer');
+});
+
+// =====================================================
+// RAW HTML POSTS API
+// =====================================================
+
+app.post('/raw-html-posts', (req, res) => {
+    const { urn, htmlContent, innerHTML, textContent, timestamp, savedAt } = req.body;
+
+    if (!urn) {
+        return res.status(400).json({ status: 'error', message: 'Missing URN' });
+    }
+
+    const stmt = db.prepare(
+        "INSERT OR REPLACE INTO raw_html_posts (urn, htmlContent, innerHTML, textContent, timestamp, savedAt) VALUES (?, ?, ?, ?, ?, ?)"
+    );
+    stmt.run(urn, htmlContent || '', innerHTML || '', textContent || '', timestamp || new Date().toISOString(), savedAt || Date.now(), function (err) {
+        if (err) {
+            console.error("[SERVER] Error inserting raw HTML post:", err);
+            return res.status(500).json({ status: 'error', message: 'Database error' });
+        }
+        res.status(200).json({ status: 'ok', urn: urn });
+    });
+    stmt.finalize();
+});
+
+app.get('/raw-html-posts/count', (req, res) => {
+    db.get("SELECT COUNT(*) as count FROM raw_html_posts", [], (err, row) => {
+        if (err) {
+            return res.status(500).json({ error: 'Database error' });
+        }
+        res.status(200).json({ count: row.count });
+    });
+});
+
+// =====================================================
+// LOGS API
+// =====================================================
+
+// POST /logs — add a log entry
+app.post('/logs', (req, res) => {
+    const { type, message, data, sessionId, url, userAgent } = req.body;
+    const timestamp = req.body.timestamp || new Date().toISOString();
+    const dataStr = typeof data === 'object' ? JSON.stringify(data) : (data || '');
+
+    const stmt = db.prepare(
+        "INSERT INTO logs (type, message, data, timestamp, sessionId, url, userAgent) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    );
+    stmt.run(type || 'info', message || '', dataStr, timestamp, sessionId || '', url || '', userAgent || '', function (err) {
+        if (err) {
+            console.error("[SERVER] Error inserting log:", err);
+            return res.status(500).json({ status: 'error', message: 'Database error' });
+        }
+        res.status(200).json({ status: 'ok', id: this.lastID });
+    });
+    stmt.finalize();
+});
+
+// GET /logs — retrieve logs with optional filters
+app.get('/logs', (req, res) => {
+    const { type, limit, since } = req.query;
+    let sql = "SELECT * FROM logs";
+    const params = [];
+    const conditions = [];
+
+    if (type) {
+        conditions.push("type = ?");
+        params.push(type);
+    }
+    if (since) {
+        conditions.push("timestamp >= ?");
+        params.push(since);
+    }
+
+    if (conditions.length > 0) {
+        sql += " WHERE " + conditions.join(" AND ");
+    }
+
+    sql += " ORDER BY timestamp DESC";
+
+    if (limit) {
+        sql += " LIMIT ?";
+        params.push(parseInt(limit, 10));
+    }
+
+    db.all(sql, params, (err, rows) => {
+        if (err) {
+            console.error("[SERVER] Error fetching logs:", err);
+            return res.status(500).json({ error: 'Database error' });
+        }
+        // Parse data field back to object
+        const logs = rows.map(row => ({
+            ...row,
+            data: row.data ? (() => { try { return JSON.parse(row.data); } catch { return row.data; } })() : {}
+        }));
+        res.status(200).json(logs);
+    });
+});
+
+// GET /logs/stats — return counts for last N hours
+app.get('/logs/stats', (req, res) => {
+    const hoursBack = parseInt(req.query.hours || '24', 10);
+    const cutoff = new Date(Date.now() - hoursBack * 60 * 60 * 1000).toISOString();
+
+    db.all(
+        "SELECT type, COUNT(*) as count FROM logs WHERE timestamp >= ? GROUP BY type",
+        [cutoff],
+        (err, rows) => {
+            if (err) {
+                console.error("[SERVER] Error fetching log stats:", err);
+                return res.status(500).json({ error: 'Database error' });
+            }
+            const stats = { total: 0, errors: 0, crashes: 0, warnings: 0, reloads: 0 };
+            rows.forEach(row => {
+                stats.total += row.count;
+                if (row.type === 'error') stats.errors = row.count;
+                if (row.type === 'crash') stats.crashes = row.count;
+                if (row.type === 'warning') stats.warnings = row.count;
+                if (row.type === 'reload') stats.reloads = row.count;
+            });
+            res.status(200).json(stats);
+        }
+    );
+});
+
+// DELETE /logs — clear all logs
+app.delete('/logs', (req, res) => {
+    db.run("DELETE FROM logs", [], function (err) {
+        if (err) {
+            console.error("[SERVER] Error clearing logs:", err);
+            return res.status(500).json({ error: 'Database error' });
+        }
+        console.log(`[SERVER] Cleared ${this.changes} logs`);
+        res.status(200).json({ status: 'ok', deleted: this.changes });
+    });
 });
 
 app.listen(PORT, () => {

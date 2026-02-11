@@ -22,19 +22,31 @@ try {
 // Listen for messages from content script
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'SAVE_BATCH') {
-    handleSaveBatch(request.posts).then(sendResponse);
+    const target = request.target || 'indexeddb';
+    if (target === 'backend') {
+      handleSaveBatchBackend(request.posts).then(sendResponse);
+    } else {
+      handleSaveBatch(request.posts).then(sendResponse);
+    }
     return true; // async response
   }
 
-  // [NEW] Handle remote logging from content scripts
+  // [NEW] Handle remote logging from content scripts — forward to backend
   if (request.action === 'LOG_ENTRY') {
-    // We reuse the internal logging logic which now uses postsDB directly
-    // But since message passing is async, we can just call DB directly here too
-    if (postsDB && postsDB.addLog) {
-      postsDB.addLog(request.level || 'info', request.message, { url: request.url })
-        .then(() => sendResponse({ success: true }))
-        .catch(e => sendResponse({ success: false, error: e.message }));
-    }
+    fetch('http://localhost:3000/logs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: request.level || 'info',
+        message: request.message || '',
+        timestamp: request.timestamp || new Date().toISOString(),
+        url: request.url || '',
+        sessionId: '',
+        userAgent: ''
+      })
+    })
+      .then(() => sendResponse({ success: true }))
+      .catch(e => sendResponse({ success: false, error: e.message }));
     return true;
   }
 
@@ -60,6 +72,41 @@ async function handleSaveBatch(posts) {
     return { success: true, ...result };
   } catch (error) {
     console.error('Batch save error:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+async function handleSaveBatchBackend(posts) {
+  try {
+    let saved = 0;
+    let duplicates = 0;
+
+    for (const post of posts) {
+      const payload = {
+        id: post.postUrl || post.urn || `post-${Date.now()}-${Math.random()}`,
+        postUrl: post.postUrl || '',
+        author: post.author || 'Unknown',
+        text: post.postText || post.text || '',
+        json: JSON.stringify(post)
+      };
+
+      const resp = await fetch('http://localhost:3000/posts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (resp.ok) {
+        const result = await resp.json();
+        if (result.action === 'saved') saved++;
+        else duplicates++;
+      }
+    }
+
+    console.log(`[BACKEND] Saved ${saved}, duplicates ${duplicates}`);
+    return { success: true, newCount: saved, duplicateCount: duplicates };
+  } catch (error) {
+    console.error('Backend batch save error:', error);
     return { success: false, error: error.message };
   }
 }
@@ -501,60 +548,7 @@ async function autoScrollAndExtractAll() {
     }
   }
 
-  function extractPostFromElement(postElement) {
-    const data = {
-      extractedAt: new Date().toISOString(),
-      author: '', authorTitle: '', authorUrl: '', postText: '', postUrl: '',
-      timestamp: '', hashtags: [], mediaType: 'text'
-    };
-
-    const contentActorElement = postElement.querySelector('.entity-result__content-actor');
-    if (contentActorElement) {
-      const actorText = contentActorElement.textContent.trim();
-      const parts = actorText.split(/[•·|]/);
-      data.author = parts[0]?.trim() || '';
-      data.authorTitle = parts.slice(1).join(' ').trim();
-    }
-
-    if (!data.author) {
-      const authorElement = postElement.querySelector('.entity-result__title-text a, .update-components-actor__name');
-      if (authorElement) {
-        data.author = authorElement.textContent.trim();
-        data.authorUrl = authorElement.href?.split('?')[0];
-      }
-    }
-
-    const authorLink = postElement.querySelector('a[href*="/in/"]');
-    if (authorLink && !data.authorUrl) {
-      data.authorUrl = authorLink.href.split('?')[0];
-    }
-
-    const contentSummary = postElement.querySelector('.entity-result__content-summary, .update-components-text');
-    if (contentSummary) {
-      const textParagraph = contentSummary.querySelector('p, span');
-      data.postText = textParagraph ? textParagraph.textContent.trim() : contentSummary.textContent.trim();
-    }
-
-    const postLink = postElement.querySelector('a[href*="/feed/update/"]') ||
-      postElement.querySelector('a[href*="/posts/"]');
-    if (postLink) data.postUrl = postLink.href.split('?')[0];
-
-    const hashtagElements = postElement.querySelectorAll('a[href*="/feed/hashtag/"]');
-    hashtagElements.forEach(tag => {
-      const hashtag = tag.textContent.trim();
-      if (hashtag && !data.hashtags.includes(hashtag)) data.hashtags.push(hashtag);
-    });
-
-    if (data.author) {
-      data.author = data.author
-        .replace(/Status is (offline|online|reachable|busy)/gi, '')
-        .replace(/View.*profile/gi, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-    }
-
-    return data;
-  }
+  // extractPostFromElement removed (modules)
 
   console.log('Starting/resuming auto-scroll extraction (FIRE & FORGET MODE)...');
 
@@ -642,7 +636,14 @@ async function autoScrollAndExtractAll() {
       let newThisRound = 0;
       postElements.forEach((postElement) => {
         try {
-          const data = extractPostFromElement(postElement);
+          // Use global extractor
+          let data = null;
+          if (window.LinkedInExtractor && window.LinkedInExtractor.extractPost) {
+            data = window.LinkedInExtractor.extractPost(postElement);
+          } else {
+            console.error("Extractor not loaded");
+            return;
+          }
 
           if (data.author || data.postText) {
             // Simple key for local session dedupe

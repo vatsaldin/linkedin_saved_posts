@@ -1,6 +1,7 @@
 /**
  * LinkedIn Saved Posts Exporter - Universal Logging Adapter
- * Intercepts console.* calls and persists them to IndexedDB
+ * Intercepts console.* calls and sends them to the backend server.
+ * No IndexedDB dependency — just fire-and-forget POST to localhost:3000/logs.
  */
 
 (function () {
@@ -9,12 +10,23 @@
     if (_global.isLoggingInitialized) return;
     _global.isLoggingInitialized = true;
 
+    const BACKEND_URL = 'http://localhost:3000/logs';
+
     const originalConsole = {
         log: console.log,
         info: console.info,
         warn: console.warn,
         error: console.error,
         debug: console.debug
+    };
+
+    // Map console method names to log type names for the backend
+    const levelToType = {
+        log: 'info',
+        info: 'info',
+        warn: 'warning',
+        error: 'error',
+        debug: 'debug'
     };
 
     /**
@@ -37,53 +49,56 @@
     }
 
     /**
+     * Send log to backend (fire-and-forget)
+     */
+    function sendToBackend(type, message) {
+        try {
+            fetch(BACKEND_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    type: type,
+                    message: message,
+                    timestamp: new Date().toISOString(),
+                    url: (typeof location !== 'undefined' ? location.href : 'unknown'),
+                    userAgent: (typeof navigator !== 'undefined' ? navigator.userAgent : 'unknown')
+                })
+            }).catch(() => {
+                // Backend offline — silently ignore
+            });
+        } catch (e) {
+            // fetch not available or other error — silently ignore
+        }
+    }
+
+    /**
      * Intercept console methods
      */
     function intercept(level, args) {
         // 1. Call original method (so it still shows in DevTools)
-        originalConsole[level].apply(console, args);
+        if (originalConsole[level]) {
+            originalConsole[level].apply(console, args);
+        }
 
         const message = formatArgs(args);
 
-        // 2. RECURSION PROTECTION
-        // db.js logs with [LOG TYPE] prefix - ignore these to prevent infinite loops
-        if (message.startsWith('[LOG ') || message.startsWith('[SESSION]')) {
+        // 2. Skip internal prefixed messages to avoid noise
+        if (message.startsWith('[LOG ') || message.startsWith('[SESSION]') || message.startsWith('[SYSTEM]') || message.startsWith('[SERVER]')) {
             return;
         }
 
-        // 3. Persist to DB
-        // Check if we are in a context with direct DB access (Popup / Background)
-        if (typeof postsDB !== 'undefined' && postsDB.addLog) {
-            // We use a "fire and forget" promise here to avoid awaiting logging
-            // But we must be careful not to trigger another log if addLog fails
-            postsDB.addLog(level, message)
-                .catch(e => {
-                    // Fail silently to avoid infinite error loop
-                });
-        }
-        // Check if we are in a Content Script (no DB access, use messaging)
-        else if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-            try {
-                chrome.runtime.sendMessage({
-                    action: 'LOG_ENTRY',
-                    level: level,
-                    message: message,
-                    timestamp: new Date().toISOString(),
-                    url: (typeof location !== 'undefined' ? location.href : 'background')
-                });
-            } catch (e) {
-                // Extension context invalidated or other error - ignore
-            }
-        }
+        // 3. Send to backend
+        const type = levelToType[level] || level;
+        sendToBackend(type, message);
     }
 
-    // Override methods
-    console.log = function (...args) { intercept('info', args); };
+    // Override methods — level names MUST match originalConsole keys
+    console.log = function (...args) { intercept('log', args); };
     console.info = function (...args) { intercept('info', args); };
-    console.warn = function (...args) { intercept('warning', args); };
+    console.warn = function (...args) { intercept('warn', args); };
     console.error = function (...args) { intercept('error', args); };
-    console.debug = function (...args) { intercept('debug', args); }; // Map debug to info/debug in DB?
+    console.debug = function (...args) { intercept('debug', args); };
 
-    console.log('[SYSTEM] Console logging intercepted and redirected to DB');
+    console.log('[SYSTEM] Console logging intercepted and redirected to backend');
 
 })();

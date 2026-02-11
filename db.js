@@ -5,22 +5,10 @@
  */
 
 const DB_NAME = 'LinkedInPostsDB';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const STORE_NAME = 'posts';
 const META_STORE = 'metadata';
-const LOGS_STORE = 'logs';
 const CHUNK_SIZE = 100; // Commit every 100 posts to prevent data loss
-
-// Log types for categorization
-const LOG_TYPES = {
-  ERROR: 'error',
-  CRASH: 'crash',
-  RELOAD: 'reload',
-  EXTRACTION: 'extraction',
-  PERFORMANCE: 'performance',
-  WARNING: 'warning',
-  INFO: 'info'
-};
 
 class PostsDatabase {
   constructor() {
@@ -133,17 +121,10 @@ class PostsDatabase {
           console.log('Metadata store created');
         }
 
-        // Create logs store for error/event tracking
-        if (!db.objectStoreNames.contains(LOGS_STORE)) {
-          const logsStore = db.createObjectStore(LOGS_STORE, {
-            keyPath: 'id',
-            autoIncrement: true
-          });
-
-          logsStore.createIndex('type', 'type', { unique: false });
-          logsStore.createIndex('timestamp', 'timestamp', { unique: false });
-          logsStore.createIndex('sessionId', 'sessionId', { unique: false });
-          console.log('Logs store created');
+        // Remove logs store if it exists (migrated to backend)
+        if (db.objectStoreNames.contains('logs')) {
+          db.deleteObjectStore('logs');
+          console.log('Logs store removed (migrated to backend)');
         }
       };
     });
@@ -669,198 +650,7 @@ class PostsDatabase {
     }
   }
 
-  // =====================================================
-  // LOGGING METHODS
-  // =====================================================
 
-  /**
-   * Add a log entry
-   */
-  async addLog(type, message, data = {}) {
-    await this.init();
-
-    const logEntry = {
-      type: type,
-      message: message,
-      timestamp: new Date().toISOString(),
-      sessionId: await this._getSessionId(),
-      data: data,
-      userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : 'unknown',
-      url: typeof window !== 'undefined' ? window.location?.href : 'background'
-    };
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db.transaction([LOGS_STORE], 'readwrite');
-      const store = transaction.objectStore(LOGS_STORE);
-      const request = store.add(logEntry);
-
-      request.onsuccess = () => {
-        console.log('[LOG ' + type.toUpperCase() + '] ' + message, data);
-        resolve(request.result);
-      };
-
-      request.onerror = (event) => {
-        console.error('Failed to add log:', event.target.error);
-        reject(event.target.error);
-      };
-    });
-  }
-
-  async logError(message, error = null, extraData = {}) {
-    return this.addLog(LOG_TYPES.ERROR, message, {
-      ...extraData,
-      errorMessage: error?.message || null,
-      errorStack: error?.stack || null,
-      errorName: error?.name || null
-    });
-  }
-
-  async logCrash(message, extraData = {}) {
-    return this.addLog(LOG_TYPES.CRASH, message, {
-      ...extraData,
-      postsAtCrash: extraData.postCount || 0,
-      scrollsAtCrash: extraData.scrollCount || 0
-    });
-  }
-
-  async logReload(reason, extraData = {}) {
-    return this.addLog(LOG_TYPES.RELOAD, reason, extraData);
-  }
-
-  async logExtraction(action, extraData = {}) {
-    return this.addLog(LOG_TYPES.EXTRACTION, action, extraData);
-  }
-
-  async logPerformance(metric, value, extraData = {}) {
-    return this.addLog(LOG_TYPES.PERFORMANCE, metric, {
-      ...extraData,
-      value: value
-    });
-  }
-
-  async logWarning(message, extraData = {}) {
-    return this.addLog(LOG_TYPES.WARNING, message, extraData);
-  }
-
-  async logInfo(message, extraData = {}) {
-    return this.addLog(LOG_TYPES.INFO, message, extraData);
-  }
-
-  /**
-   * Get all logs with optional filtering
-   */
-  async getLogs(options = {}) {
-    await this.init();
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db.transaction([LOGS_STORE], 'readonly');
-      const store = transaction.objectStore(LOGS_STORE);
-      const request = store.getAll();
-
-      request.onsuccess = (event) => {
-        let logs = event.target.result;
-
-        // Apply filters
-        if (options.type) {
-          logs = logs.filter(log => log.type === options.type);
-        }
-
-        if (options.startDate) {
-          logs = logs.filter(log => new Date(log.timestamp) >= new Date(options.startDate));
-        }
-
-        if (options.endDate) {
-          logs = logs.filter(log => new Date(log.timestamp) <= new Date(options.endDate));
-        }
-
-        // Sort by timestamp (newest first)
-        logs.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-
-        // Apply limit
-        if (options.limit) {
-          logs = logs.slice(0, options.limit);
-        }
-
-        resolve(logs);
-      };
-
-      request.onerror = (event) => {
-        reject(event.target.error);
-      };
-    });
-  }
-
-  /**
-   * Get log statistics
-   */
-  async getLogStats(hoursBack = 24) {
-    const cutoff = new Date(Date.now() - (hoursBack * 60 * 60 * 1000));
-    const logs = await this.getLogs({ startDate: cutoff });
-
-    const stats = {
-      total: logs.length,
-      errors: logs.filter(l => l.type === LOG_TYPES.ERROR).length,
-      crashes: logs.filter(l => l.type === LOG_TYPES.CRASH).length,
-      reloads: logs.filter(l => l.type === LOG_TYPES.RELOAD).length,
-      warnings: logs.filter(l => l.type === LOG_TYPES.WARNING).length
-    };
-
-    return stats;
-  }
-
-  /**
-   * Clear old logs
-   */
-  async clearOldLogs(daysOld = 7) {
-    await this.init();
-
-    const cutoff = new Date(Date.now() - (daysOld * 24 * 60 * 60 * 1000));
-    const logs = await this.getLogs();
-    const toDelete = logs.filter(log => new Date(log.timestamp) < cutoff);
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db.transaction([LOGS_STORE], 'readwrite');
-      const store = transaction.objectStore(LOGS_STORE);
-
-      let deleted = 0;
-
-      transaction.oncomplete = () => {
-        console.log('Cleared ' + deleted + ' old logs (older than ' + daysOld + ' days)');
-        resolve(deleted);
-      };
-
-      transaction.onerror = (event) => {
-        reject(event.target.error);
-      };
-
-      toDelete.forEach(log => {
-        const request = store.delete(log.id);
-        request.onsuccess = () => deleted++;
-      });
-    });
-  }
-
-  /**
-   * Clear all logs
-   */
-  async clearAllLogs() {
-    await this.init();
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db.transaction([LOGS_STORE], 'readwrite');
-      const store = transaction.objectStore(LOGS_STORE);
-      const request = store.clear();
-
-      request.onsuccess = () => {
-        console.log('All logs cleared');
-        resolve();
-      };
-
-      request.onerror = (event) => {
-        reject(event.target.error);
-      };
-    });
-  }
 }
 
 // Create global instance

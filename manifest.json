@@ -21,6 +21,7 @@
       "js": [
         "utils.js",
         "logging.js",
+        "extraction.js",
         "content.js"
       ]
     }
