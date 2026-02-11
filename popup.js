@@ -62,14 +62,38 @@ async function initializePopup() {
     if (error.name === 'DOMException' || error.message.includes('DOMException')) {
       const status = document.getElementById('status');
       if (status) {
-        status.textContent = 'DATABASE CORRUPTED. Please reload extension.';
+        status.innerHTML = 'DATABASE CORRUPTED. <button id="emergencyResetBtn" class="button button-small button-danger" style="margin-top:10px;">Reset Database</button>';
         status.className = 'status error show';
+
+        document.getElementById('emergencyResetBtn').addEventListener('click', resetDatabase);
       }
     } else {
       const status = document.getElementById('status');
       if (status) status.textContent = 'Error loading database. Please reload extension.';
     }
     // Note: hardResetBtn removed from UI
+  }
+}
+
+async function resetDatabase() {
+  if (!confirm('This will delete the local IndexedDB database to fix corruption. Your backend data will be safe. Continue?')) {
+    return;
+  }
+
+  try {
+    const DB_NAME = 'LinkedInPostsDB'; // Hardcoded matching db.js
+    const req = indexedDB.deleteDatabase(DB_NAME);
+
+    req.onsuccess = () => {
+      alert('Database reset successfully. The extension will reload.');
+      chrome.runtime.reload();
+    };
+
+    req.onerror = (e) => {
+      alert('Failed to delete database: ' + e.target.error);
+    };
+  } catch (e) {
+    alert('Error resetting database: ' + e.message);
   }
 }
 
@@ -95,6 +119,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   addListener('extractBtn', extractPosts);
   addListener('extractScrollBtn', extractAndScrollLoop);
   addListener('extractScrollBtnSaveRemvHtml', extractAndScrollSaveRemoveLoop);
+  addListener('extractBtn2', extractWithNewApproach);
   addListener('exportJsonBtn', exportToJSON);
   addListener('exportCsvBtn', exportToCSV);
   addListener('exportMdBtn', exportToMarkdown);
@@ -751,6 +776,82 @@ async function extractAndScrollSaveRemoveLoop() {
     defineRawExtractor,
     'processVisiblePostsForRemoval'
   );
+}
+
+
+// =====================================================
+// NEW EXTRACTION APPROACH (LOAD ALL -> EXPAND -> EXTRACT)
+// =====================================================
+
+async function extractWithNewApproach() {
+  showStatus('🚀 Starting new extraction approach...', 'info');
+  showProgress(true);
+
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+
+    if (!tab) {
+      showStatus('❌ No active tab found', 'error');
+      return;
+    }
+
+    // 1. Inject the reusable extractor script
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      files: ["linkedinSavedPostsExtractor.js"]
+    });
+
+    // 2. Execute the extraction with batch callback
+    // We can't pass a function directly in 'args', so we define a wrapper in 'func'
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: async () => {
+        return new Promise((resolve) => {
+          // Define batch handler that sends data to background
+          const handleBatch = async (posts) => {
+            console.log(`[Batch] Sending ${posts.length} posts to backend...`);
+            try {
+              const response = await chrome.runtime.sendMessage({
+                action: 'SAVE_BATCH',
+                posts: posts,
+                target: 'backend'
+              });
+              console.log("[Batch] Response:", response);
+            } catch (e) {
+              console.error("Failed to send batch:", e);
+            }
+          };
+
+          // Call the globally exposed function
+          if (window.extractLinkedInSavedPosts) {
+            window.extractLinkedInSavedPosts({
+              loadAll: true,
+              autoDownload: false, // We use backend storage
+              batchSize: 20,       // Smaller batches for safety
+              chunkSize: 200,      // NEW: Load in chunks of 200 to save memory
+              delayMs: 1000,
+              onBatch: handleBatch,
+              onProgress: (done, total) => {
+                console.log(`Progress: ${done}/${total}`);
+              }
+            }).then(results => {
+              resolve({ success: true, count: results.length });
+            });
+          } else {
+            resolve({ success: false, error: "Function not found" });
+          }
+        });
+      }
+    });
+
+    showProgress(false);
+    showStatus('✅ Extraction complete! Check backend logs.', 'success');
+
+  } catch (error) {
+    showProgress(false);
+    console.error('New extraction error:', error);
+    showStatus('❌ Error: ' + error.message, 'error');
+  }
 }
 
 
