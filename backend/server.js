@@ -22,15 +22,39 @@ const db = new sqlite3.Database(dbPath, (err) => {
 
 // Create tables if they don't exist
 db.serialize(() => {
-    db.run(`CREATE TABLE IF NOT EXISTS posts (
-        id TEXT PRIMARY KEY,
-        postUrl TEXT,
-        author TEXT,
-        text TEXT,
-        timestamp TEXT,
-        json TEXT
+    // 1. Authors Table
+    db.run(`CREATE TABLE IF NOT EXISTS authors (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        profile_url TEXT UNIQUE,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
     )`);
 
+    // 2. Posts Table (Main) with JSON fields
+    db.run(`CREATE TABLE IF NOT EXISTS posts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        urn TEXT UNIQUE NOT NULL,
+        url TEXT,
+        author_id INTEGER,
+        raw_text TEXT,
+        publish_date TEXT,
+        saved_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        urls_json TEXT,
+        hashtags_json TEXT,
+        json_data TEXT,
+        FOREIGN KEY(author_id) REFERENCES authors(id)
+    )`);
+
+    // 3. Post Links Table (Optional/Normalized)
+    db.run(`CREATE TABLE IF NOT EXISTS post_links (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        post_id INTEGER NOT NULL,
+        original_url TEXT NOT NULL,
+        domain TEXT,
+        FOREIGN KEY(post_id) REFERENCES posts(id) ON DELETE CASCADE
+    )`);
+
+    // 4. Logs Table (Existing)
     db.run(`CREATE TABLE IF NOT EXISTS logs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         type TEXT NOT NULL,
@@ -42,6 +66,7 @@ db.serialize(() => {
         userAgent TEXT
     )`);
 
+    // 5. Raw HTML Table (Existing)
     db.run(`CREATE TABLE IF NOT EXISTS raw_html_posts (
         urn TEXT PRIMARY KEY,
         htmlContent TEXT,
@@ -50,6 +75,33 @@ db.serialize(() => {
         timestamp TEXT,
         savedAt INTEGER
     )`);
+
+    // 6. Full Text Search (FTS5)
+    db.run(`CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(
+        text_content,
+        author_name,
+        hashtags,
+        content='posts',
+        content_rowid='id'
+    )`);
+
+    // Triggers for FTS Sync
+    db.run(`CREATE TRIGGER IF NOT EXISTS posts_ai AFTER INSERT ON posts BEGIN
+      INSERT INTO posts_fts(rowid, text_content, author_name, hashtags) 
+      SELECT new.id, new.raw_text, (SELECT name FROM authors WHERE id = new.author_id), new.hashtags_json;
+    END;`);
+
+    db.run(`CREATE TRIGGER IF NOT EXISTS posts_ad AFTER DELETE ON posts BEGIN
+      INSERT INTO posts_fts(posts_fts, rowid, text_content, author_name, hashtags) 
+      VALUES('delete', old.id, old.raw_text, (SELECT name FROM authors WHERE id = old.author_id), old.hashtags_json);
+    END;`);
+
+    db.run(`CREATE TRIGGER IF NOT EXISTS posts_au AFTER UPDATE ON posts BEGIN
+      INSERT INTO posts_fts(posts_fts, rowid, text_content, author_name, hashtags) 
+      VALUES('delete', old.id, old.raw_text, (SELECT name FROM authors WHERE id = old.author_id), old.hashtags_json);
+      INSERT INTO posts_fts(rowid, text_content, author_name, hashtags) 
+      SELECT new.id, new.raw_text, (SELECT name FROM authors WHERE id = new.author_id), new.hashtags_json;
+    END;`);
 });
 
 let postCounter = 0;
@@ -57,7 +109,7 @@ let postCounter = 0;
 // Helper to check if URL exists
 const checkUrlExists = (url) => {
     return new Promise((resolve, reject) => {
-        db.get("SELECT postUrl FROM posts WHERE postUrl = ?", [url], (err, row) => {
+        db.get("SELECT url FROM posts WHERE url = ?", [url], (err, row) => {
             if (err) reject(err);
             else resolve(!!row);
         });
@@ -68,42 +120,117 @@ app.post('/posts', (req, res) => {
     const post = req.body;
     postCounter++;
 
-    const id = post.id || post.postUrl; // Fallback to URL if ID is missing
+    // Fields from extractor
+    const urn = post.urn;
     const postUrl = post.postUrl;
-    const author = post.author || 'Unknown';
+    const authorName = post.author || 'Unknown';
+    const authorProfileUrl = post.profileUrl || '';
     const text = post.text || '';
-    const timestamp = new Date().toISOString();
-    const json = JSON.stringify(post);
+    const urls = post.urls || [];
+    const hashtags = post.hashtags || [];
 
-    if (!id || !postUrl) {
-        return res.status(400).json({ status: 'error', message: 'Missing ID or PostURL' });
+    // DEBUG LOG — full request details
+    console.log(`\n[POST /posts] ─── Request #${postCounter} ───`);
+    console.log(`  URN:        ${urn || 'MISSING'}`);
+    console.log(`  Author:     ${authorName}`);
+    console.log(`  ProfileURL: ${authorProfileUrl || '(empty)'}`);
+    console.log(`  PostURL:    ${postUrl || '(empty)'}`);
+    console.log(`  Text:       ${text || '(empty)'}`);
+    console.log(`  URLs:       [${urls.length}] ${urls.slice(0, 3).join(', ')}${urls.length > 3 ? '...' : ''}`);
+    console.log(`  Hashtags:   [${hashtags.length}] ${hashtags.join(', ')}`);
+    console.log(`  Keys:       [${Object.keys(post).join(', ')}]`);
+
+    // Validations
+    if (!urn) {
+        return res.status(400).json({ status: 'error', message: 'Missing URN' });
     }
 
-    const stmt = db.prepare("INSERT OR IGNORE INTO posts (id, postUrl, author, text, timestamp, json) VALUES (?, ?, ?, ?, ?, ?)");
-    stmt.run(id, postUrl, author, text, timestamp, json, function (err) {
-        if (err) {
-            console.error("Error inserting post:", err);
-            return res.status(500).json({ status: 'error', message: 'Database error' });
+    // 1. Handle Author (Find or Create)
+    // We use a Promise wrapper for clean sequential execution
+    const handleAuthor = () => new Promise((resolve, reject) => {
+        if (authorProfileUrl) {
+            // Lookup by profile URL (unique)
+            db.get("SELECT id FROM authors WHERE profile_url = ?", [authorProfileUrl], (err, row) => {
+                if (err) return reject(err);
+                if (row) return resolve(row.id);
+
+                // Insert new author with profile URL
+                db.run("INSERT INTO authors (name, profile_url) VALUES (?, ?)", [authorName, authorProfileUrl], function (err) {
+                    if (err) return reject(err);
+                    resolve(this.lastID);
+                });
+            });
+        } else {
+            // No profile URL (e.g. company pages) — lookup by name, or create with null profile_url
+            db.get("SELECT id FROM authors WHERE name = ? AND profile_url IS NULL", [authorName], (err, row) => {
+                if (err) return reject(err);
+                if (row) return resolve(row.id);
+
+                // Insert author without profile URL
+                db.run("INSERT INTO authors (name, profile_url) VALUES (?, NULL)", [authorName], function (err) {
+                    if (err) return reject(err);
+                    resolve(this.lastID);
+                });
+            });
         }
-
-        // Check if a row was actually inserted (changes > 0)
-        // or if it was ignored (changes == 0) because it already existed
-        const status = this.changes > 0 ? 'saved' : 'ignored_duplicate';
-
-        console.log(`[SERVER] Post #${postCounter}: ${status} (${author})`);
-        res.status(200).json({ status: 'success', action: status, received: postCounter });
     });
-    stmt.finalize();
+
+    handleAuthor().then(authorId => {
+        // 2. Insert Post
+        const timestamp = new Date().toISOString();
+        const jsonStr = JSON.stringify(post);
+        const urlsJson = JSON.stringify(urls);
+        const hashtagsJson = JSON.stringify(hashtags);
+
+        const stmt = db.prepare(`
+            INSERT OR IGNORE INTO posts 
+            (urn, url, author_id, raw_text, saved_at, urls_json, hashtags_json, json_data) 
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+
+        stmt.run(urn, postUrl, authorId, text, timestamp, urlsJson, hashtagsJson, jsonStr, function (err) {
+            if (err) {
+                console.error("Error inserting post:", err);
+                return res.status(500).json({ status: 'error', message: 'Database error' });
+            }
+
+            const status = this.changes > 0 ? 'saved' : 'ignored_duplicate';
+            console.log(`[SERVER] Post ${urn}: ${status} (${authorName})`);
+
+            // 3. Insert Post Links (Optional but good for normalized queries)
+            // Only if it was a new post (status === 'saved') to avoid dupe work (though schema handles cascade delete, insertions are additive)
+            // But 'INSERT OR IGNORE' on posts means ID won't change. 
+            // If we want to sync links, we'd need 'INSERT OR REPLACE' or similar logic. 
+            // For now, let's only insert links if the post was new.
+            if (status === 'saved' && urls.length > 0) {
+                const linkStmt = db.prepare("INSERT INTO post_links (post_id, original_url, domain) VALUES (?, ?, ?)");
+                const postId = this.lastID;
+                urls.forEach(u => {
+                    let domain = '';
+                    try { domain = new URL(u).hostname; } catch (e) { }
+                    linkStmt.run(postId, u, domain);
+                });
+                linkStmt.finalize();
+            }
+
+            res.status(200).json({ status: 'success', action: status, urn: urn });
+        });
+        stmt.finalize();
+
+    }).catch(err => {
+        console.error("transaction error:", err);
+        res.status(500).json({ status: 'error', message: err.message });
+    });
 });
 
 app.get('/posts/urls', (req, res) => {
-    db.all("SELECT postUrl FROM posts", [], (err, rows) => {
+    db.all("SELECT url FROM posts", [], (err, rows) => {
         if (err) {
             console.error("Error fetching URLs:", err);
             res.status(500).json({ error: 'Database error' });
             return;
         }
-        const urls = rows.map(row => row.postUrl);
+        const urls = rows.map(row => row.url);
         console.log(`[SERVER] Sending ${urls.length} known URLs to client`);
         res.status(200).json(urls);
     });
@@ -111,7 +238,22 @@ app.get('/posts/urls', (req, res) => {
 
 // GET all posts (for the viewer page)
 app.get('/posts', (req, res) => {
-    db.all("SELECT id, postUrl, author, text, timestamp FROM posts ORDER BY timestamp DESC", [], (err, rows) => {
+    // Join with authors to get the name
+    const sql = `
+        SELECT 
+            p.id, 
+            p.url as postUrl, 
+            a.name as author, 
+            p.raw_text as text, 
+            p.saved_at as timestamp,
+            p.urls_json,
+            p.hashtags_json
+        FROM posts p
+        LEFT JOIN authors a ON p.author_id = a.id
+        ORDER BY p.saved_at DESC
+    `;
+
+    db.all(sql, [], (err, rows) => {
         if (err) {
             console.error("Error fetching posts:", err);
             return res.status(500).json({ error: 'Database error' });

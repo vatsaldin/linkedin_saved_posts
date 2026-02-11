@@ -124,11 +124,32 @@
     });
   }
 
-  // -- Helper: get the saved-posts <ul> -----------------------------------
-  // On LinkedIn saved-posts page the second <ul> inside <main> holds the
-  // actual post list items.
+  // Robustly find the list container or items
+  function getPostItems() {
+    // Strategy 1: Get standard container items
+    var list = getPostList();
+    if (list) {
+      var items = list.querySelectorAll(':scope > li');
+      if (items.length > 0) return Array.from(items);
+    }
+
+    // Strategy 2: Global containers (Prioritize LI over inner DIV)
+    var globalContainers = document.querySelectorAll('.reusable-search__result-container');
+    if (globalContainers.length > 0) return Array.from(globalContainers);
+
+    // Strategy 3: Global inner entities (Fallback)
+    console.warn("[Extractor] Standard list/containers not found. Using internal entity fallback.");
+    var globalEntities = document.querySelectorAll('.entity-result');
+    return Array.from(globalEntities);
+  }
+
+  // Helper: get the saved-posts <ul> (legacy support)
   function getPostList() {
-    return document.querySelectorAll("main ul")[1] || null;
+    var candidates = document.querySelectorAll("main ul");
+    if (candidates[1]) return candidates[1];
+    var item = document.querySelector(".entity-result, .reusable-search__result-container");
+    if (item) return item.closest("ul");
+    return candidates[0] || null;
   }
 
   // -- Helper: find the "Show more results" pagination button -------------
@@ -278,8 +299,16 @@
       }
     }
 
+    // Hashtag Extraction
+    // Matches #word where word is alphanumeric or underscore
+    var HASHTAG_RE = /#[\w\u0590-\u05ff]+/g;
+    var hashtags = rawText.match(HASHTAG_RE) || [];
+    // Deduplicate hashtags
+    var uniqueHashtags = [...new Set(hashtags)];
+
     // URL and URN Extraction
-    var urn = li.getAttribute("data-chameleon-result-urn") || "";
+    // URL and URN Extraction
+    var urn = li.getAttribute("data-chameleon-result-urn") || li.getAttribute("data-urn") || "";
     var postUrl = "";
     if (urn) {
       postUrl = "https://www.linkedin.com/feed/update/" + urn;
@@ -288,6 +317,12 @@
       var updateLink = li.querySelector('a[href*="/feed/update/"]');
       if (updateLink) {
         postUrl = updateLink.href.split('?')[0];
+        // Attempt to extract URN from the URL
+        // Format: .../feed/update/urn:li:activity:12345/
+        var match = postUrl.match(/(urn:li:(?:activity|share|ugcPost):[0-9]+)/);
+        if (match) {
+          urn = match[1];
+        }
       }
     }
 
@@ -296,6 +331,7 @@
       profileUrl: profileUrl,
       text: rawText,
       urls: allUrls,
+      hashtags: uniqueHashtags,
       urn: urn,
       postUrl: postUrl // Critical for backend ID
     };
@@ -317,9 +353,12 @@
     var chunkSize = opts.chunkSize || (loadAll ? 200 : Infinity);
 
     var postList = getPostList();
+    var itemSelector = ":scope > li";
+
     if (!postList) {
-      console.error("[LinkedIn Extractor] Could not find the saved-posts list.");
-      return [];
+      console.warn("[LinkedIn Extractor] Standard list not found. Using document.body fallback.");
+      postList = document.body;
+      itemSelector = ".entity-result, .reusable-search__result-container";
     }
 
     // Reset state and show UI
@@ -333,172 +372,233 @@
     var chunkIndex = 0;
 
     console.log("[Extractor] Starting... Mode: " + (loadAll ? 'Load All' : 'Current Page') + ", ChunkSize: " + chunkSize);
+    console.log("[Extractor] Found list container with " + postList.querySelectorAll(itemSelector).length + " items.");
 
-    // ==================================================================
-    // OUTER LOOP: Process in Chunks
-    // ==================================================================
-    while (hasMorePosts) {
-      chunkIndex++;
-      await checkState();
+    try {
 
-      // --- PHASE 1: Load up to chunkSize posts ---
-      if (loadAll) {
-        console.log("[Chunk " + chunkIndex + "] Phase 1: Loading posts (target: " + chunkSize + ")...");
-        var showMore;
-        var consecutiveNoNew = 0;
 
-        while (true) {
-          await checkState();
-
-          var currentCount = postList.querySelectorAll(":scope > li").length;
-
-          // Stop loading if we reached chunk size
-          if (currentCount >= chunkSize) {
-            console.log("[Chunk " + chunkIndex + "] Reached chunk target: " + currentCount + " posts.");
-            break;
+      // ==================================================================
+      // PHASE 0: PREVIEW (Send first post immediately)
+      // ==================================================================
+      // We extract the first item NOW so the user sees immediate results 
+      // even if the "Load All" phase takes a long time or hangs.
+      console.log("[Extractor] Phase 0: Previewing first post...");
+      var previewItems = postList.querySelectorAll(itemSelector);
+      if (previewItems.length > 0) {
+        try {
+          var firstItem = parseLi(previewItems[0]);
+          if (firstItem && onBatch) {
+            console.log("[Extractor] Sending preview post: " + (firstItem.author || "Unknown"));
+            await onBatch([firstItem]);
           }
+        } catch (err) {
+          console.warn("[Extractor] Preview failed:", err);
+        }
+      }
 
-          showMore = findShowMoreBtn();
-          if (!showMore) {
-            console.log("[Chunk " + chunkIndex + "] No 'Show more' button found. End of list?");
-            // Double check if we are really at the end or just need a scroll
-            window.scrollTo(0, document.body.scrollHeight);
-            await sleep(2000);
-            showMore = findShowMoreBtn();
-            if (!showMore) {
-              hasMorePosts = false; // No more buttons meant we loaded everything remaining
+      // ==================================================================
+      // OUTER LOOP: Process in Chunks
+
+      // ==================================================================
+      while (hasMorePosts) {
+        chunkIndex++;
+        await checkState();
+
+        // --- PHASE 1: Load up to chunkSize posts ---
+        if (loadAll) {
+          console.log("[Chunk " + chunkIndex + "] Phase 1: Loading posts (target: " + chunkSize + ")...");
+          var showMore;
+          var consecutiveNoNew = 0;
+
+          while (true) {
+            await checkState();
+
+            var currentCount = postList.querySelectorAll(itemSelector).length;
+
+            // Stop loading if we reached chunk size
+            if (currentCount >= chunkSize) {
+              console.log("[Chunk " + chunkIndex + "] Reached chunk target: " + currentCount + " posts.");
               break;
             }
-          }
 
-          // Click "Show more"
-          showMore.scrollIntoView({ behavior: "smooth", block: "center" });
-          await sleep(delayMs);
-          showMore.click();
-          await sleep(delayMs * 2);
+            showMore = findShowMoreBtn();
+            if (!showMore) {
+              console.log("[Chunk " + chunkIndex + "] No 'Show more' button found. End of list?");
+              // Double check if we are really at the end or just need a scroll
+              window.scrollTo(0, document.body.scrollHeight);
+              await sleep(2000);
+              showMore = findShowMoreBtn();
+              if (!showMore) {
+                hasMorePosts = false; // No more buttons meant we loaded everything remaining
+                break;
+              }
+            }
 
-          // Check progress
-          var newCount = postList.querySelectorAll(":scope > li").length;
-          if (newCount === currentCount) {
-            consecutiveNoNew++;
-            if (consecutiveNoNew > 3) {
-              console.warn("[Chunk " + chunkIndex + "] No new posts loaded after 3 clicks. Stopping load.");
+            // Click "Show more"
+            try {
+              console.log("[Chunk " + chunkIndex + "] Found 'Show more' button. Clicking...");
+              showMore.scrollIntoView({ behavior: "smooth", block: "center" });
+              await sleep(delayMs);
+              showMore.click();
+              await sleep(delayMs * 2);
+            } catch (err) {
+              console.error("[Chunk " + chunkIndex + "] Error clicking 'Show more':", err);
+              // If we can't click, we should probably stop trying to load more
               hasMorePosts = false;
               break;
             }
-          } else {
-            consecutiveNoNew = 0;
+
+            // Check progress
+            var newCount = postList.querySelectorAll(itemSelector).length;
+            console.log(`[Chunk ${chunkIndex}] Loaded check: ${currentCount} -> ${newCount} items.`);
+
+            if (newCount === currentCount) {
+              consecutiveNoNew++;
+              if (consecutiveNoNew > 3) {
+                console.warn("[Chunk " + chunkIndex + "] No new posts loaded after 3 clicks. Stopping load.");
+                hasMorePosts = false;
+                break;
+              }
+            } else {
+              consecutiveNoNew = 0;
+            }
+            await yieldThread();
           }
-          await yieldThread();
+        } else {
+          // If not loadAll, we just process what is currently there and stop.
+          hasMorePosts = false;
         }
-      } else {
-        // If not loadAll, we just process what is currently there and stop.
-        hasMorePosts = false;
-      }
 
-      // --- PHASE 2: Expand "...see more" buttons ---
-      // Only for the posts currently in the DOM
-      console.log("[Chunk " + chunkIndex + "] Phase 2: Expanding see-more buttons...");
-      var expanded = 0;
-      var maxPasses = 5; // Reduced passes for chunks as there are fewer items
+        // --- PHASE 2: Expand "...see more" buttons ---
+        // Only for the posts currently in the DOM
+        console.log("[Chunk " + chunkIndex + "] Phase 2: Expanding see-more buttons...");
+        var expanded = 0;
+        var maxPasses = 5; // Reduced passes for chunks as there are fewer items
 
-      for (var pass = 0; pass < maxPasses; pass++) {
-        await checkState();
-        var btns = postList.querySelectorAll('button[aria-label*="See more"]');
-        if (btns.length === 0) break;
-
-        for (var s = 0; s < btns.length; s++) {
+        for (var pass = 0; pass < maxPasses; pass++) {
           await checkState();
-          try {
-            btns[s].click();
-            expanded++;
-          } catch (e) { /* ignore click errors */ }
+          var btns = postList.querySelectorAll('button[aria-label*="See more"]');
+          if (btns.length === 0) break;
 
-          if ((s + 1) % 20 === 0) await yieldThread();
+          for (var s = 0; s < btns.length; s++) {
+            await checkState();
+            try {
+              btns[s].click();
+              expanded++;
+            } catch (e) { /* ignore click errors */ }
+
+            if ((s + 1) % 20 === 0) await yieldThread();
+          }
+          await sleep(500);
         }
-        await sleep(500);
-      }
-      console.log("[Chunk " + chunkIndex + "] Expanded " + expanded + " buttons.");
+        console.log("[Chunk " + chunkIndex + "] Expanded " + expanded + " buttons.");
 
 
-      // --- PHASE 3: Extract Data ---
-      var postItems = postList.querySelectorAll(":scope > li");
-      var chunkTotal = postItems.length;
-      var chunkResults = [];
-      console.log("[Chunk " + chunkIndex + "] Phase 3: Extracting " + chunkTotal + " posts...");
+        // --- PHASE 3: Extract Data ---
+        var postItems = postList.querySelectorAll(itemSelector);
+        var chunkTotal = postItems.length;
+        var chunkResults = [];
+        console.log("[Chunk " + chunkIndex + "] Phase 3: Extracting " + chunkTotal + " posts...");
 
-      var batchBuffer = [];
-      for (var p = 0; p < chunkTotal; p++) {
-        await checkState();
-        var item = parseLi(postItems[p]);
+        var batchBuffer = [];
+        for (var p = 0; p < chunkTotal; p++) {
+          await checkState();
 
-        chunkResults.push(item);
-        masterResults.push(item);
-        batchBuffer.push(item);
+          var currentElement = postItems[p];
+          if (totalExtracted + p < 5) {
+            console.log(`[Extractor Debug] Processing Item #${totalExtracted + p + 1}:`, currentElement);
+          }
 
-        // Yield regular batches to backend/UI
-        if (batchBuffer.length >= batchSize) {
-          if (onBatch) await onBatch(batchBuffer);
+          var item = parseLi(currentElement);
+
+          if (totalExtracted + p < 5) {
+            console.log(`[Extractor Debug] Parsed Data #${totalExtracted + p + 1}:`, item);
+          }
+
+          chunkResults.push(item);
+          masterResults.push(item);
+          batchBuffer.push(item);
+
+          // Yield regular batches to backend/UI
+          // SPECIAL CASE: Send the very first post immediately for instant feedback
+          if (totalExtracted === 0 && p === 0 && batchBuffer.length > 0) {
+            if (onBatch) await onBatch(batchBuffer);
+            batchBuffer = [];
+            if (onProgress) onProgress(1, "Unknown");
+          }
+          // Normal batch processing
+          else if (batchBuffer.length >= batchSize) {
+            if (onBatch) await onBatch(batchBuffer);
+            batchBuffer = [];
+            if (onProgress) onProgress(totalExtracted + p + 1, "Unknown");
+            await yieldThread();
+          }
+        }
+
+        // Flush remaining in this chunk
+        if (batchBuffer.length > 0 && onBatch) {
+          await onBatch(batchBuffer);
           batchBuffer = [];
-          if (onProgress) onProgress(totalExtracted + p + 1, "Unknown");
-          await yieldThread();
         }
-      }
 
-      // Flush remaining in this chunk
-      if (batchBuffer.length > 0 && onBatch) {
-        await onBatch(batchBuffer);
-        batchBuffer = [];
-      }
-
-      totalExtracted += chunkTotal;
-      if (onProgress) onProgress(totalExtracted, "Unknown");
-      console.log("[Chunk " + chunkIndex + "] Extracted " + chunkTotal + " posts.");
+        totalExtracted += chunkTotal;
+        if (onProgress) onProgress(totalExtracted, "Unknown");
+        console.log("[Chunk " + chunkIndex + "] Extracted " + chunkTotal + " posts.");
 
 
-      // --- PHASE 4: Cleanup (Memory Management) ---
-      if (loadAll) {
-        console.log("[Chunk " + chunkIndex + "] Phase 4: Cleaning up DOM...");
-        // Remove the processed LIs to free memory.
-        // CRITICAL: Be careful not to remove the UL or the "Show more" button container 
-        // if it's inside (usually button is usually outside or at end of list).
+        // --- PHASE 4: Cleanup (Memory Management) ---
+        if (loadAll) {
+          console.log("[Chunk " + chunkIndex + "] Phase 4: Cleaning up DOM...");
+          // Remove the processed LIs to free memory.
+          // CRITICAL: Be careful not to remove the UL or the "Show more" button container 
+          // if it's inside (usually button is usually outside or at end of list).
 
-        // Convert NodeList to Array to avoid live collection issues during remove
-        var itemsToRemove = Array.from(postItems);
-        for (var i = 0; i < itemsToRemove.length; i++) {
-          itemsToRemove[i].remove();
+          // Convert NodeList to Array to avoid live collection issues during remove
+          var itemsToRemove = Array.from(postItems);
+          for (var i = 0; i < itemsToRemove.length; i++) {
+            itemsToRemove[i].remove();
+          }
+          console.log("[Chunk " + chunkIndex + "] Removed " + itemsToRemove.length + " posts from DOM.");
+
+          // Scroll slightly up to reset scroll position context if needed, 
+          // though 'Show more' ensures we are at bottom.
+          window.scrollTo(0, document.body.scrollHeight);
+          await sleep(1000);
         }
-        console.log("[Chunk " + chunkIndex + "] Removed " + itemsToRemove.length + " posts from DOM.");
 
-        // Scroll slightly up to reset scroll position context if needed, 
-        // though 'Show more' ensures we are at bottom.
-        window.scrollTo(0, document.body.scrollHeight);
-        await sleep(1000);
+        await yieldThread();
       }
 
-      await yieldThread();
+      // ==================================================================
+      // PHASE 5: Optional Download (of everything collected)
+      // ==================================================================
+      console.log("[Done] Fully extracted " + masterResults.length + " posts.");
+
+      if (autoDownload) {
+        var jsonStr = JSON.stringify(masterResults, null, 2);
+        var blob = new Blob([jsonStr], { type: "application/json" });
+        var blobUrl = URL.createObjectURL(blob);
+        var anchor = document.createElement("a");
+        anchor.href = blobUrl;
+        anchor.download = "linkedin_saved_posts_" + new Date().toISOString().slice(0, 10) + ".json";
+        document.body.appendChild(anchor);
+        anchor.click();
+        document.body.removeChild(anchor);
+        URL.revokeObjectURL(blobUrl);
+        console.log("[Download] JSON file saved.");
+      }
+
+      return masterResults;
+
+    } catch (e) {
+      // Gracefully handle "stopped by user" — return partial results
+      if (e.message && e.message.includes('stopped by user')) {
+        console.log("[Extractor] Stopped by user. Returning " + masterResults.length + " partial results.");
+        return masterResults;
+      }
+      // Re-throw unexpected errors
+      throw e;
     }
-
-    // ==================================================================
-    // PHASE 5: Optional Download (of everything collected)
-    // ==================================================================
-    console.log("[Done] Fully extracted " + masterResults.length + " posts.");
-
-    if (autoDownload) {
-      var jsonStr = JSON.stringify(masterResults, null, 2);
-      var blob = new Blob([jsonStr], { type: "application/json" });
-      var blobUrl = URL.createObjectURL(blob);
-      var anchor = document.createElement("a");
-      anchor.href = blobUrl;
-      anchor.download = "linkedin_saved_posts_" + new Date().toISOString().slice(0, 10) + ".json";
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-      URL.revokeObjectURL(blobUrl);
-      console.log("[Download] JSON file saved.");
-    }
-
-    return masterResults;
   }
 
   // -- Expose globally for Chrome extension or console access -------------

@@ -26,7 +26,7 @@ function backendLog(type, message, data = {}) {
 // INITIALIZATION
 // =====================================================
 
-async function initializePopup() {
+async function initializePopup(retryCount = 0) {
   try {
     // Attempt DB init
     await postsDB.init();
@@ -58,20 +58,37 @@ async function initializePopup() {
   } catch (error) {
     console.error('Error initializing popup:', error);
 
-    // Check for DOMException (Database corruption)
-    if (error.name === 'DOMException' || error.message.includes('DOMException')) {
+    // Auto-fix for DOMException (Database corruption)
+    if ((error.name === 'DOMException' || error.message.includes('DOMException')) && retryCount < 1) {
+      console.warn('DOMException detected. Attempting auto-fix by resetting DB...');
       const status = document.getElementById('status');
-      if (status) {
-        status.innerHTML = 'DATABASE CORRUPTED. <button id="emergencyResetBtn" class="button button-small button-danger" style="margin-top:10px;">Reset Database</button>';
-        status.className = 'status error show';
+      if (status) status.textContent = 'Fixing database corruption...';
 
-        document.getElementById('emergencyResetBtn').addEventListener('click', resetDatabase);
+      try {
+        await new Promise((resolve, reject) => {
+          const req = indexedDB.deleteDatabase('LinkedInPostsDB');
+          req.onsuccess = () => resolve();
+          req.onerror = (e) => reject(e);
+          req.onblocked = () => resolve(); // Try anyway
+        });
+        console.log('Database deleted. Retrying initialization...');
+        return initializePopup(retryCount + 1);
+      } catch (e) {
+        console.error('Auto-fix failed:', e);
       }
-    } else {
-      const status = document.getElementById('status');
-      if (status) status.textContent = 'Error loading database. Please reload extension.';
     }
-    // Note: hardResetBtn removed from UI
+
+    // Fallback error UI
+    const status = document.getElementById('status');
+    if (status) {
+      const errName = error.name || 'Error';
+      const errMsg = error.message || error.toString();
+      status.innerHTML = `DATABASE ERROR: ${errName}: ${errMsg} <br> <button id="emergencyResetBtn" class="button button-small button-danger" style="margin-top:10px;">Reset Database</button>`;
+      status.className = 'status error show';
+
+      const btn = document.getElementById('emergencyResetBtn');
+      if (btn) btn.addEventListener('click', resetDatabase);
+    }
   }
 }
 
@@ -125,6 +142,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   addListener('exportMdBtn', exportToMarkdown);
   addListener('exportLogsBtn', exportLogs);
   addListener('clearLogsBtn', clearLogs);
+  addListener('resetDbBtn', resetDatabase);
 
   document.querySelectorAll('.tab').forEach(tab => {
     tab.addEventListener('click', () => {
@@ -795,6 +813,30 @@ async function extractWithNewApproach() {
       return;
     }
 
+    // 0. Send immediate HEARTBEAT to confirm server connectivity
+    console.log(`[Heartbeat] Connecting to backend at ${BACKEND_URL}...`);
+    try {
+      await fetch(`${BACKEND_URL}/posts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          urn: 'urn:li:activity:heartbeat-' + Date.now(),
+          postUrl: 'https://localhost/heartbeat',
+          author: 'System Heartbeat',
+          profileUrl: 'https://localhost/system',
+          text: '✅ Connection Successful! This is a test post to confirm the extension can reach the backend server.',
+          urls: [],
+          hashtags: ['#heartbeat']
+        })
+      });
+      showStatus('✅ Backend connected! Starting extraction...', 'success');
+    } catch (e) {
+      console.error('Backend connection failed:', e);
+      showStatus('❌ Backend Not Reachable! Is server running on port 3000?', 'error');
+      showProgress(false);
+      return; // Stop if backend is down
+    }
+
     // 1. Inject the reusable extractor script
     await chrome.scripting.executeScript({
       target: { tabId: tab.id },
@@ -803,11 +845,11 @@ async function extractWithNewApproach() {
 
     // 2. Execute the extraction with batch callback
     // We can't pass a function directly in 'args', so we define a wrapper in 'func'
-    await chrome.scripting.executeScript({
+    const injectionResults = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: async () => {
+        console.log("[Popup Injection] Script wrapper execution started.");
         return new Promise((resolve) => {
-          // Define batch handler that sends data to background
           const handleBatch = async (posts) => {
             console.log(`[Batch] Sending ${posts.length} posts to backend...`);
             try {
@@ -822,30 +864,41 @@ async function extractWithNewApproach() {
             }
           };
 
-          // Call the globally exposed function
           if (window.extractLinkedInSavedPosts) {
+            console.log("[Popup Injection] Calling extractLinkedInSavedPosts...");
             window.extractLinkedInSavedPosts({
               loadAll: true,
-              autoDownload: false, // We use backend storage
-              batchSize: 20,       // Smaller batches for safety
-              chunkSize: 200,      // NEW: Load in chunks of 200 to save memory
+              autoDownload: false,
+              batchSize: 20,
+              chunkSize: 200,
               delayMs: 1000,
               onBatch: handleBatch,
               onProgress: (done, total) => {
                 console.log(`Progress: ${done}/${total}`);
               }
             }).then(results => {
+              console.log("[Popup Injection] Extraction finished. Count:", results.length);
               resolve({ success: true, count: results.length });
+            }).catch(err => {
+              console.error("[Popup Injection] Extraction failed:", err);
+              resolve({ success: false, error: err.message });
             });
           } else {
+            console.error("[Popup Injection] window.extractLinkedInSavedPosts NOT FOUND!");
             resolve({ success: false, error: "Function not found" });
           }
         });
       }
     });
 
+    const result = injectionResults[0].result;
     showProgress(false);
-    showStatus('✅ Extraction complete! Check backend logs.', 'success');
+
+    if (result && result.success) {
+      showStatus(`✅ Extraction finished! Processed ${result.count} items. Check backend.`, 'success');
+    } else {
+      showStatus(`❌ Extraction failed: ${result ? result.error : 'Unknown error'}`, 'error');
+    }
 
   } catch (error) {
     showProgress(false);

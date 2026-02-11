@@ -14,7 +14,7 @@
 
 try {
   importScripts('db.js');
-  importScripts('logging.js'); // [NEW] Import logging adapter
+
 } catch (e) {
   console.error(e);
 }
@@ -82,13 +82,23 @@ async function handleSaveBatchBackend(posts) {
     let duplicates = 0;
 
     for (const post of posts) {
+      // Pass through the extractor fields directly — server.js expects:
+      // urn, postUrl, author, profileUrl, text, urls, hashtags
       const payload = {
-        id: post.postUrl || post.urn || `post-${Date.now()}-${Math.random()}`,
+        urn: post.urn || '',
         postUrl: post.postUrl || '',
         author: post.author || 'Unknown',
+        profileUrl: post.profileUrl || post.authorUrl || '',
         text: post.postText || post.text || '',
-        json: JSON.stringify(post)
+        urls: post.urls || [],
+        hashtags: post.hashtags || []
       };
+
+      // Skip posts without a URN (backend will reject them)
+      if (!payload.urn) {
+        console.warn('[BACKEND] Skipping post without URN:', payload.postUrl);
+        continue;
+      }
 
       const resp = await fetch('http://localhost:3000/posts', {
         method: 'POST',
