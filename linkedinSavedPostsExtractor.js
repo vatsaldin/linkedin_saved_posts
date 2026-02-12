@@ -563,7 +563,7 @@
           // Scroll slightly up to reset scroll position context if needed, 
           // though 'Show more' ensures we are at bottom.
           window.scrollTo(0, document.body.scrollHeight);
-          await sleep(1000);
+          await sleep(8000);
         }
 
         await yieldThread();

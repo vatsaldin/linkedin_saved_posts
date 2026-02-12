@@ -102,6 +102,35 @@ db.serialize(() => {
       INSERT INTO posts_fts(rowid, text_content, author_name, hashtags) 
       SELECT new.id, new.raw_text, (SELECT name FROM authors WHERE id = new.author_id), new.hashtags_json;
     END;`);
+
+    // MIGRATION CHECK: Add ANY missing columns to 'posts' table
+    const requiredColumns = [
+        { name: 'urn', def: 'TEXT' },
+        { name: 'url', def: 'TEXT' },
+        { name: 'author_id', def: 'INTEGER' },
+        { name: 'raw_text', def: 'TEXT' },
+        { name: 'publish_date', def: 'TEXT' },
+        { name: 'saved_at', def: 'TEXT' },
+        { name: 'urls_json', def: 'TEXT' },
+        { name: 'hashtags_json', def: 'TEXT' },
+        { name: 'json_data', def: 'TEXT' }
+    ];
+
+    db.all("PRAGMA table_info(posts)", (err, rows) => {
+        if (err) return console.error("[MIGRATION] Check failed:", err);
+
+        const existingColumns = new Set(rows.map(col => col.name));
+
+        requiredColumns.forEach(col => {
+            if (!existingColumns.has(col.name)) {
+                console.log(`[MIGRATION] Adding missing '${col.name}' column to 'posts' table...`);
+                db.run(`ALTER TABLE posts ADD COLUMN ${col.name} ${col.def}`, (err) => {
+                    if (err) console.error(`[MIGRATION] Failed to add ${col.name}:`, err);
+                    else console.log(`[MIGRATION] Success: '${col.name}' column added.`);
+                });
+            }
+        });
+    });
 });
 
 let postCounter = 0;

@@ -869,8 +869,8 @@ async function extractWithNewApproach() {
             window.extractLinkedInSavedPosts({
               loadAll: true,
               autoDownload: false,
-              batchSize: 20,
-              chunkSize: 200,
+              batchSize: 1,
+              chunkSize: 500,
               delayMs: 1000,
               onBatch: handleBatch,
               onProgress: (done, total) => {
