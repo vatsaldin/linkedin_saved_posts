@@ -19,3 +19,11 @@ blob-report/
 # Profiling
 *.heapsnapshot
 test-user-data/
+
+# Environment & Local Exports
+.env
+*.db
+*.sqlite
+linkedin_posts_*.json
+linkedin_posts_*.csv
+linkedin_saved_posts_*.json
