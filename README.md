@@ -123,4 +123,4 @@ npx playwright test tests/profile_memory.spec.ts --headed
 
 ## License
 
-ISC — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE).
