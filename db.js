@@ -40,79 +40,77 @@ class PostsDatabase {
         resolve(this.db);
       };
 
-      request.onupgradeneeded = async (event) => {
+      request.onupgradeneeded = (event) => {
         const db = event.target.result;
-        const transaction = event.transaction;
+        const transaction = event.target.transaction || request.transaction;
         const oldVersion = event.oldVersion;
 
         console.log('Database upgradeneeded: ' + oldVersion + ' to ' + event.newVersion);
 
-        // Handle V1/V2 to V3 migration (Change Primary Key)
-        if (oldVersion < 3) {
-          if (db.objectStoreNames.contains(STORE_NAME)) {
-            const currentStore = transaction.objectStore(STORE_NAME);
-            if (currentStore.keyPath === 'id' && currentStore.autoIncrement === true) {
-              // It's the old schema. We must migrate.
-              console.log("Migrating schema: Changing Primary Key to string...");
+        // Handle V1/V2 to V3 migration (Change Primary Key) when upgrading an existing store
+        if (oldVersion > 0 && oldVersion < 3 && db.objectStoreNames.contains(STORE_NAME)) {
+          const currentStore = transaction.objectStore(STORE_NAME);
+          if (currentStore.keyPath === 'id' && currentStore.autoIncrement === true) {
+            // It's the old schema. We must migrate.
+            console.log("Migrating schema: Changing Primary Key to string...");
 
-              // 1. Read all data
-              const getAllRequest = currentStore.getAll();
+            // 1. Read all data
+            const getAllRequest = currentStore.getAll();
 
-              getAllRequest.onsuccess = () => {
-                const allPosts = getAllRequest.result;
+            getAllRequest.onsuccess = () => {
+              const allPosts = getAllRequest.result;
 
-                // 2. Delete old store
-                db.deleteObjectStore(STORE_NAME);
+              // 2. Delete old store
+              db.deleteObjectStore(STORE_NAME);
 
-                // 3. Create new store
-                const newStore = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+              // 3. Create new store
+              const newStore = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
 
-                // Re-create indexes
-                newStore.createIndex('postUrl', 'postUrl', { unique: false });
-                newStore.createIndex('author', 'author', { unique: false });
-                newStore.createIndex('extractedAt', 'extractedAt', { unique: false });
-                newStore.createIndex('hash', 'hash', { unique: false }); // Index on hash (which is possibly the ID too)
+              // Re-create indexes
+              newStore.createIndex('postUrl', 'postUrl', { unique: false });
+              newStore.createIndex('author', 'author', { unique: false });
+              newStore.createIndex('extractedAt', 'extractedAt', { unique: false });
+              newStore.createIndex('hash', 'hash', { unique: false }); // Index on hash (which is possibly the ID too)
 
-                // 4. Migrate data
-                let migratedCount = 0;
-                allPosts.forEach(post => {
-                  // Ensure we have a string ID
-                  if (typeof post.id === 'number' || !post.id) {
-                    // Use hash as the stable ID, or postUrl
-                    // Use simplistic generation here if methods not avail in migration scope easily (they are on class instance)
-                    const pAuthor = post.author || 'unknown';
-                    const pText = post.postText || post.text || '';
-                    const pUrl = post.postUrl || '';
-                    const hashString = pAuthor + '_' + pText + '_' + pUrl;
-                    let hash = 0;
-                    for (let i = 0; i < hashString.length; i++) {
-                      const char = hashString.charCodeAt(i);
-                      hash = ((hash << 5) - hash) + char;
-                      hash = hash & hash;
-                    }
-                    post.id = post.hash || post.postUrl || ('post_' + Math.abs(hash));
+              // 4. Migrate data
+              let migratedCount = 0;
+              allPosts.forEach(post => {
+                // Ensure we have a string ID
+                if (typeof post.id === 'number' || !post.id) {
+                  // Use hash as the stable ID, or postUrl
+                  // Use simplistic generation here if methods not avail in migration scope easily (they are on class instance)
+                  const pAuthor = post.author || 'unknown';
+                  const pText = post.postText || post.text || '';
+                  const pUrl = post.postUrl || '';
+                  const hashString = pAuthor + '_' + pText + '_' + pUrl;
+                  let hash = 0;
+                  for (let i = 0; i < hashString.length; i++) {
+                    const char = hashString.charCodeAt(i);
+                    hash = ((hash << 5) - hash) + char;
+                    hash = hash & hash;
                   }
-                  newStore.add(post);
-                  migratedCount++;
-                });
-                console.log('Migrated ' + migratedCount + ' posts to new schema (v3)');
-              };
+                  post.id = post.hash || post.postUrl || ('post_' + Math.abs(hash));
+                }
+                newStore.add(post);
+                migratedCount++;
+              });
+              console.log('Migrated ' + migratedCount + ' posts to new schema (v3)');
+            };
 
-              getAllRequest.onerror = (e) => {
-                console.error("Critical error migrating data:", e);
-              };
-            }
+            getAllRequest.onerror = (e) => {
+              console.error("Critical error migrating data:", e);
+            };
           }
-        } else {
-          // Fresh create
-          if (!db.objectStoreNames.contains(STORE_NAME)) {
-            const postsStore = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
-            postsStore.createIndex('postUrl', 'postUrl', { unique: false });
-            postsStore.createIndex('author', 'author', { unique: false });
-            postsStore.createIndex('extractedAt', 'extractedAt', { unique: false });
-            postsStore.createIndex('hash', 'hash', { unique: false });
-            console.log('Posts store created with new v3 schema');
-          }
+        }
+
+        // Fresh create (including oldVersion === 0) if posts store does not exist
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          const postsStore = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+          postsStore.createIndex('postUrl', 'postUrl', { unique: false });
+          postsStore.createIndex('author', 'author', { unique: false });
+          postsStore.createIndex('extractedAt', 'extractedAt', { unique: false });
+          postsStore.createIndex('hash', 'hash', { unique: false });
+          console.log('Posts store created with new v3 schema');
         }
 
         // Create metadata store for statistics and settings

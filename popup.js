@@ -142,6 +142,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   addListener('exportMdBtn', exportToMarkdown);
   addListener('exportLogsBtn', exportLogs);
   addListener('clearLogsBtn', clearLogs);
+  addListener('toggleLogsBtn', toggleLogsPanel);
   addListener('resetDbBtn', resetDatabase);
 
   document.querySelectorAll('.tab').forEach(tab => {
@@ -171,9 +172,9 @@ function showStatus(message, type = 'info') {
 }
 
 function showProgress(show) {
-  const progressEl = document.getElementById('progressBar');
+  const progressEl = document.getElementById('progress');
   if (progressEl) {
-    progressEl.style.display = show ? 'block' : 'none';
+    progressEl.classList.toggle('show', Boolean(show));
   }
 }
 
