@@ -1,153 +1,126 @@
-# LinkedIn Saved Posts Exporter - v2.3.0
+# LinkedIn Saved Posts Exporter (v4.2 — DOM Extraction Edition)
 
-## What's New in v2.3.0
+A Chrome Extension (Manifest V3) with an optional local Node.js/SQLite backend for extracting, caching, viewing, and exporting your saved LinkedIn posts directly from the LinkedIn Saved Posts page using DOM element extraction.
 
-**IndexedDB Caching** - Posts are now stored in a local IndexedDB database for persistent caching across sessions.
+> **Note:** This open-source release preserves the **DOM element extraction** architecture (`v1.0.0` through `v4.2`) with personal export dumps scrubbed from git history.
 
-### New Features
-- **Persistent Storage**: Previously extracted posts load instantly from IndexedDB cache
-- **Automatic Deduplication**: Duplicate posts are detected and skipped automatically
-- **Larger Capacity**: IndexedDB can handle thousands of posts (vs localStorage limits)
-- **Backward Compatibility**: Automatically migrates existing data from chrome.storage
-- **Duplicate Reporting**: Status messages now show "X new posts (Y duplicates skipped)"
+---
 
-### Key Selectors Used (from v2.2.0)
+## Features
 
-Based on LinkedIn's DOM structure:
+- **DOM-Based Extraction (`extraction.js`, `popup.js`)**: Extracts author details, profile URLs, post text, post URLs, hashtags, external links, and social counts directly from LinkedIn's saved-posts DOM (`ul[role="list"] > li`).
+- **Auto-Scroll & Post Expansion**: Automatically scrolls through `/my-items/saved-posts/`, expands truncated posts (`See more` / `View more`), and removes processed DOM nodes periodically to reduce browser memory crashes on large collections.
+- **Local Browser Storage (`db.js`)**: Caches extracted posts in **IndexedDB** (`LinkedInPostsDB`) with deduplication, chunked batch commits, and auto-resume support via `background.js`.
+- **Optional Local SQLite Backend (`backend/server.js`)**: Stores posts, authors, extracted links, raw HTML snapshots, and debug logs in a local SQLite database (`backend/linkedin_posts.db`) with a built-in web viewer at `http://localhost:3000/viewer`.
+- **Multiple Export Formats**: Export locally cached posts as **JSON**, **CSV**, or **Markdown**.
+- **Event Logging & Memory Profiling**: Built-in extension event logs panel and Playwright memory profiling scripts (`playwright_tests/`).
 
-- **Author Info**: `div.entity-result__content-actor` - Contains the original post author details
-  - Full class: `entity-result__content-actor pt0 t-12 t-black--light`
-  - Typically contains "Author Name • Title/Description" format
-- **Container**: `div.linked-area.flex-1` - Contains all post content
-- **Post Text**: `p.entity-result__content-summary` - The actual text paragraph
-- **Parent context**: Each post is wrapped in a `<li>` element within `ul[role="list"]`
+---
 
-## Installation
+## Prerequisites
 
-1. Open Chrome and go to `chrome://extensions/`
-2. Enable "Developer mode" (toggle in top right)
-3. Click "Load unpacked"
-4. Select the folder containing these files
-5. Navigate to LinkedIn saved posts page: https://www.linkedin.com/my-items/saved-posts/
-6. Click the extension icon in your browser toolbar
+- **Google Chrome** (or any Chromium-based browser supporting Manifest V3 extensions)
+- **Node.js** (v14 or higher recommended) and **npm** — *required only if you want to use the local SQLite backend or Playwright tests*
 
-## Usage
+---
 
-1. Go to your LinkedIn saved posts page
-2. Click the extension icon
-3. Click "Extract Visible Posts" to get posts currently visible
-4. Or click "Auto-Scroll & Extract All" to automatically scroll and get all posts
-5. Export in your preferred format (JSON, CSV, or Markdown)
+## Quick Start (Extension Only — Browser Cache & Export)
 
-**Note:** All extracted posts are automatically cached in IndexedDB. When you reopen the extension, your previously extracted posts will be loaded from cache.
+If you only want to extract visible posts and export them as JSON, CSV, or Markdown using IndexedDB in your browser:
 
-## Files Included
+1. **Clone or download this repository**:
+   ```bash
+   git clone <your-repo-url>
+   cd linkedin-saved-posts-exporter-v4.2-oss
+   ```
+2. **Load the extension in Chrome**:
+   - Open `chrome://extensions/`
+   - Enable **Developer mode** (top-right toggle)
+   - Click **Load unpacked** and select the root folder of this repository
+3. **Open LinkedIn Saved Posts**:
+   - Sign in to LinkedIn and navigate to `https://www.linkedin.com/my-items/saved-posts/`
+4. **Extract & Export**:
+   - Click the **LinkedIn Saved Posts Exporter** icon in your Chrome toolbar
+   - Click **Extract Visible Posts** to capture posts currently loaded on the page into IndexedDB
+   - Click **Export as JSON**, **Export as CSV**, or **Export as Markdown**
 
-- `manifest.json` - Extension configuration (v2.3.0)
-- `popup.html` - Extension popup UI with IndexedDB badge
-- `popup.js` - Main extraction logic with IndexedDB integration
-- `db.js` - **NEW** IndexedDB database utility for caching
-- `content.js` - Content script with floating button (alternative interface)
-- `README.md` - This file
+---
 
-## Database API
+## Full Setup (With Local SQLite Backend — Recommended for Large Lists)
 
-The `db.js` module provides these methods:
+For scrolling through hundreds or thousands of saved posts, run the local Node.js/SQLite server so posts are persisted directly to disk as scrolling progresses.
 
-```javascript
-// Initialize database
-await postsDB.init();
+### 1. Start the Backend Server
 
-// Add posts with automatic deduplication
-const result = await postsDB.addPosts(posts);
-// Returns: { addedCount: 5, duplicateCount: 2, total: 25 }
-
-// Get all cached posts
-const posts = await postsDB.getAllPosts();
-
-// Search posts by text
-const results = await postsDB.searchPosts('machine learning');
-
-// Get posts by author
-const authorPosts = await postsDB.getPostsByAuthor('John Doe');
-
-// Get statistics
-const stats = await postsDB.getStats();
-// Returns: { totalPosts, uniqueAuthors, lastExtraction, ... }
-
-// Export all data (for backup)
-const backup = await postsDB.exportAll();
-
-// Import data (restore from backup)
-await postsDB.importData(backup, clearExisting: false);
-
-// Clear all cached data
-await postsDB.clearAllPosts();
+```bash
+cd backend
+npm install
+npm start
 ```
+
+The server starts on `http://localhost:3000` and initializes `backend/linkedin_posts.db` automatically.
+
+- **Web Viewer**: Open [http://localhost:3000/viewer](http://localhost:3000/viewer) in your browser to browse saved posts.
+- **API Endpoints**:
+  - `POST /posts` — Save an extracted post
+  - `GET /posts` — Retrieve saved posts
+  - `GET /posts/urls` — Retrieve already-saved post URLs
+  - `GET /viewer` — Built-in HTML post viewer
+  - `POST /raw-html-posts` / `GET /raw-html-posts/count` — Raw HTML snapshot endpoints
+  - `POST /logs` / `GET /logs` / `GET /logs/stats` / `DELETE /logs` — Extension diagnostic logging
+
+### 2. Run Extraction in Chrome
+
+1. Ensure the extension is loaded (`chrome://extensions/`) and the backend server is running (`http://localhost:3000`).
+2. Open `https://www.linkedin.com/my-items/saved-posts/`.
+3. Click the extension icon and choose an extraction mode:
+   - **Extract Visible Posts**: Scrapes currently visible posts into local IndexedDB.
+   - **Extract Visible & Scroll**: Auto-scrolls with floating controls and streams extracted posts to the backend (`http://localhost:3000`).
+   - **Extract Visible & Scroll & Remove HTML**: Saves raw HTML snapshots (`/raw-html-posts`) and removes off-screen post HTML while scrolling.
+   - **New Extraction Approach**: Incrementally loads posts, expands `See more` / `View more` text, cleans up the DOM, and saves posts individually to SQLite.
+
+---
+
+## Running Memory Profiling Tests (Optional)
+
+Playwright tests are located in `playwright_tests/` for profiling browser memory during infinite scroll:
+
+```bash
+npm install
+cd playwright_tests
+npx playwright test tests/profile_memory.spec.ts --headed
+```
+
+*(On first run, log in manually in the persistent Chromium window if prompted by LinkedIn.)*
+
+---
+
+## Project Structure
+
+- `manifest.json` — Chrome Extension Manifest V3 configuration
+- `popup.html` / `popup.js` — Extension popup UI, extraction triggers, and JSON/CSV/Markdown exporters
+- `extraction.js` — Core DOM selectors, post parser, `"See more"` expansion, and floating scroll controls
+- `content.js` — Page-context helper, floating export button, and DOM cleanup utilities
+- `background.js` — Manifest V3 service worker for batch storage, backend relay, and auto-resume after reload
+- `db.js` — IndexedDB wrapper (`LinkedInPostsDB`) with chunked commits and deduplication
+- `utils.js` — Text normalization helpers (`cleanText`, `cleanOneLine`)
+- `logging.js` — Event/performance logging helpers
+- `backend/server.js` — Express + SQLite server (`http://localhost:3000`)
+- `backend/viewer.html` — Web interface for browsing saved posts
+- `playwright_tests/` — Playwright memory profiling test suite
+- `linkedin-infinite-scroll-analysis.md` / `linkedin-tracking-analysis.md` — Technical notes on LinkedIn's DOM, infinite scroll, and client-side tracking
+
+---
 
 ## Troubleshooting
 
-### If posts aren't being cached:
+- **0 posts extracted**: Make sure you are on `https://www.linkedin.com/my-items/saved-posts/`. LinkedIn periodically updates its DOM classes; check DevTools Console (`F12`) and update selectors in `extraction.js` / `popup.js` if needed.
+- **Backend connection errors**: Confirm `npm start` is running inside `backend/` and reachable at `http://localhost:3000`.
+- **"Aw, Snap!" out-of-memory crash**: LinkedIn's saved posts list keeps rendered items in the DOM. Use the backend-backed scroll modes with DOM cleanup, or export in smaller batches.
+- **Corrupted IndexedDB**: Use the extension's reset database option or clear `LinkedInPostsDB` in Chrome DevTools → Application → IndexedDB.
 
-1. **Check DevTools Console** (F12) for IndexedDB errors
-2. **Verify database exists**: In DevTools → Application → IndexedDB → `LinkedInPostsDB`
-3. **Check storage quota**: IndexedDB has generous limits but ensure you haven't exceeded them
+---
 
-### If you're getting 0 posts or empty author fields:
+## License
 
-1. **Open DevTools Console** (F12) while on LinkedIn saved posts page
-2. Click the extension and try extracting
-3. Look for console messages that show:
-   - "Found content actor text: ..."
-   - "Found X posts using selector: ..."
-   - "Total posts extracted: X"
-   
-If you see "Total posts extracted: 0":
-- LinkedIn may have changed their HTML structure again
-- Try scrolling down manually first, then extract
-- Check that you're on the correct page (/my-items/saved-posts/)
-
-## Manual Testing
-
-Test selectors in browser console:
-
-```javascript
-// Test content-actor elements (for author info)
-document.querySelectorAll('.entity-result__content-actor').length
-
-// Get first author info
-document.querySelector('.entity-result__content-actor')?.textContent.trim()
-
-// Test if posts are found
-document.querySelectorAll('ul[role="list"] > li').length
-
-// Get first post text
-document.querySelector('p.entity-result__content-summary')?.innerText
-```
-
-## Testing IndexedDB
-
-```javascript
-// In extension popup console:
-
-// Check database exists
-indexedDB.databases().then(dbs => console.log(dbs));
-
-// Get all posts from cache
-postsDB.getAllPosts().then(posts => console.log('Cached posts:', posts.length));
-
-// Get statistics
-postsDB.getStats().then(stats => console.log('Stats:', stats));
-```
-
-## Version History
-
-- **v2.3.0** - Added IndexedDB caching for persistent storage and deduplication
-- **v2.2.0** - Added extraction from `entity-result__content-actor` class for better author details
-- **v2.1.0** - Updated to use recommended LinkedIn selectors
-- **v2.0.0** - Added async/await, better error handling, multiple extraction strategies
-- **v1.0.0** - Initial release
-
-## Privacy
-
-All data is stored locally in your browser's IndexedDB. No data is sent to any external servers.
+ISC — see [LICENSE](LICENSE).
