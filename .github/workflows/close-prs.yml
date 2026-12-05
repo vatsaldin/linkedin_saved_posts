@@ -1,0 +1,36 @@
+name: Auto-close Pull Requests
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  close-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comment and close pull request
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: [
+                'Thank you for your interest in this repository!',
+                '',
+                'This project is released **as-is** under the MIT License and is **not actively maintained**, so pull requests and issues are not accepted.',
+                '',
+                'If you would like to fix selectors, add features, or customize it for your own workflow, please **fork this repository** and maintain your own copy.'
+              ].join('\n')
+            });
+
+            await github.rest.pulls.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.issue.number,
+              state: 'closed'
+            });

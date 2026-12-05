@@ -4,6 +4,9 @@ A Chrome Extension (Manifest V3) with an optional local Node.js/SQLite backend f
 
 > **Note:** This open-source release preserves the **DOM element extraction** architecture (`v1.0.0` through `v4.2`) with personal export dumps scrubbed from git history.
 
+> **Maintenance Status: Released As-Is (No Active Maintenance)**
+> This repository is shared as a working reference/utility under the MIT License. Issues and pull requests are not monitored or accepted. Because LinkedIn periodically changes its DOM structure, if a selector breaks or you want new features, please **fork this repository** and adapt it for your own setup.
+
 ---
 
 ## Features
